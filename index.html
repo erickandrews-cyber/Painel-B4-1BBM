@@ -657,6 +657,27 @@ function diasEntreBR(aBR, bBR) {
   return Math.round((b - a) / 86400000);
 }
 function hojeISO() { return brParaISO(new Date().toLocaleDateString("pt-BR")); }
+function hojeBR() { return new Date().toLocaleDateString("pt-BR"); }
+// Serviços antigos (sem o campo "situacao") contam como finalizados.
+function servEmAberto(sv) { return sv.situacao === "aberto"; }
+// Nº da OS: campo próprio ou, nos lançamentos antigos, o "O.S. 51" escrito nos detalhes.
+function numeroOSDe(sv) {
+  if (sv.numeroOS) return String(sv.numeroOS).trim();
+  const m = /O\.?\s*S\.?\s*(?:N[ºo°]?\.?\s*)?(\d[\d./-]*)/i.exec(sv.descricao || "");
+  return m ? m[1].replace(/[./-]+$/, "") : "";
+}
+function valorParaTexto(n) { return typeof n === "number" && !isNaN(n) ? formatCurrency(n) : ""; }
+function maskMoeda(v) {
+  const d = String(v || "").replace(/\D/g, "").replace(/^0+/, "").slice(0, 12);
+  if (!d) return "";
+  const c = d.padStart(3, "0");
+  const inteiro = c.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return inteiro + "," + c.slice(-2);
+}
+function moedaParaNumero(t) { if (!t) return null; const n = Number(String(t).replace(/\./g, "").replace(",", ".")); return isNaN(n) ? null : n; }
+function numeroParaMoeda(n) { return typeof n === "number" && !isNaN(n) ? maskMoeda(Math.round(n * 100).toString()) : ""; }
+const STATUS_PRIME_SUGESTOES = ["Aguardando orçamento", "Orçamento em análise", "Aguardando aprovação", "Aprovada", "Em execução", "Aguardando peças", "Aguardando nota fiscal", "Aguardando entrega da viatura"];
+const COR_ABERTO = { fg: "#B45309", bg: "#FFEDD5" };
 function statusGarantia(sv) {
   const v = parseBRDate(sv.validade);
   if (!v) return { cod: "sem", label: "Sem garantia informada", fg: "#5B6585", bg: "#EEF1F8" };
@@ -668,8 +689,11 @@ function statusGarantia(sv) {
   return { cod: "vigente", label: `Em garantia · até ${sv.validade}`, fg: "#1E7A4A", bg: "#DDF4E7" };
 }
 function resumoServicos(lista) {
-  const r = { total: lista.length, vigente: 0, vencendo: 0, vencida: 0, sem: 0 };
-  lista.forEach((x) => { r[statusGarantia(x).cod] += 1; });
+  const r = { total: lista.length, abertos: 0, finalizados: 0, vigente: 0, vencendo: 0, vencida: 0, sem: 0, valorAberto: 0 };
+  lista.forEach((x) => {
+    if (servEmAberto(x)) { r.abertos += 1; if (typeof x.valor === "number") r.valorAberto += x.valor; }
+    else { r.finalizados += 1; r[statusGarantia(x).cod] += 1; }
+  });
   return r;
 }
 async function lerFotosServico(id) {
@@ -685,15 +709,24 @@ function ServicoFotos({ id, n, onView }) {
   return <div className="serv-fotos">{fotos.map((f, i) => <img key={i} src={f} alt="" onClick={() => onView(f)} />)}</div>;
 }
 
-function ServicoModal({ veiculo, initial, onClose, onSave }) {
-  const [form, setForm] = useState(initial ? { ...initial } : { titulo: "", descricao: "", executor: "", data: new Date().toLocaleDateString("pt-BR"), validade: "" });
+// modo: "novo-aberto" | "novo-finalizado" | "editar" | "finalizar"
+function ServicoModal({ veiculo, initial, modo, onClose, onSave }) {
+  const [form, setForm] = useState(() => {
+    const base = { titulo: "", descricao: "", executor: "", data: hojeBR(), validade: "", numeroOS: "", statusPrime: "", dataAbertura: hojeBR() };
+    if (!initial) return { ...base, situacao: modo === "novo-finalizado" ? "finalizado" : "aberto" };
+    const f = { ...base, ...initial, numeroOS: initial.numeroOS || numeroOSDe(initial), situacao: servEmAberto(initial) ? "aberto" : "finalizado" };
+    if (modo === "finalizar") { f.situacao = "finalizado"; f.data = hojeBR(); f.validade = ""; }
+    return f;
+  });
+  const [valorTxt, setValorTxt] = useState(() => (initial ? numeroParaMoeda(initial.valor) : ""));
   const [fotos, setFotos] = useState([]);
   const [dias, setDias] = useState(() => {
-    if (initial && initial.validade && dataValidaBR(initial.data) && dataValidaBR(initial.validade)) { const n = diasEntreBR(initial.data, initial.validade); return n != null && n >= 0 ? String(n) : ""; }
+    if (modo !== "finalizar" && initial && initial.validade && dataValidaBR(initial.data) && dataValidaBR(initial.validade)) { const n = diasEntreBR(initial.data, initial.validade); return n != null && n >= 0 ? String(n) : ""; }
     return "";
   });
   const [carregando, setCarregando] = useState(!!(initial && initial.nFotos));
   useEffect(() => { if (initial && initial.nFotos) lerFotosServico(initial.id).then((f) => { setFotos(f); setCarregando(false); }); }, []);
+  const aberto = form.situacao === "aberto";
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const onData = (e) => {
     const nova = maskDataBR(e.target.value);
@@ -719,30 +752,66 @@ function ServicoModal({ veiculo, initial, onClose, onSave }) {
   };
   const tamanho = fotos.reduce((t, f) => t + f.length, 0);
   const dataOk = dataValidaBR(form.data);
+  const aberturaOk = !form.dataAbertura || dataValidaBR(form.dataAbertura);
   const validadeOk = !form.validade || dataValidaBR(form.validade);
   const validadeAntes = dataOk && form.validade && validadeOk && parseBRDate(form.validade) < parseBRDate(form.data);
-  const podeSalvar = form.titulo.trim() && dataOk && validadeOk && !carregando && tamanho < 900000;
+  const podeSalvar = form.titulo.trim() && !carregando && tamanho < 900000 && (aberto ? (String(form.numeroOS).trim() && aberturaOk) : (dataOk && validadeOk));
+  const salvar = () => {
+    const sv = { ...form, titulo: form.titulo.trim(), numeroOS: String(form.numeroOS || "").trim(), statusPrime: (form.statusPrime || "").trim(), valor: moedaParaNumero(valorTxt), id: form.id || uid(), veiculoId: veiculo.id, veiculoNome: veiculo.nome, nFotos: fotos.length };
+    if (aberto) { sv.validade = ""; }
+    else { delete sv.statusPrime; sv.finalizadoEm = sv.finalizadoEm || (initial && servEmAberto(initial) ? hojeBR() : ""); }
+    onSave(sv, fotos);
+  };
+  const titulo = modo === "finalizar" ? "Finalizar serviço" : initial ? "Editar serviço" : "Registrar serviço";
   return (
     <div className="modal-back" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>{initial ? "Editar serviço" : "Registrar serviço"} — {veiculo.nome}</h3><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
+        <div className="modal-head"><h3>{titulo} — {veiculo.nome}</h3><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
         <div className="modal-body">
-          <label>Serviço realizado<input value={form.titulo} onChange={set("titulo")} placeholder="Ex: Troca do kit de embreagem" /></label>
+          {modo !== "finalizar" && (
+            <div className="serv-situacao">
+              <span className="muted-sm">Situação:</span>
+              <div className="toggle">
+                <button type="button" className={aberto ? "toggle-btn active" : "toggle-btn"} onClick={() => setForm((f) => ({ ...f, situacao: "aberto" }))}>Em aberto</button>
+                <button type="button" className={!aberto ? "toggle-btn active" : "toggle-btn"} onClick={() => setForm((f) => ({ ...f, situacao: "finalizado" }))}>Finalizado</button>
+              </div>
+            </div>
+          )}
+          {modo === "finalizar" && <div className="muted-sm">Informe a data de entrega da viatura pela oficina e a garantia do serviço.</div>}
+          <div className="serv-datas serv-datas-os">
+            <label>Nº da Ordem de Serviço{aberto ? "" : " (opcional)"}<input value={form.numeroOS || ""} onChange={set("numeroOS")} placeholder="Ex: 51" /></label>
+            <label>Valor do serviço (R$){aberto ? "" : " (opcional)"}<input value={valorTxt} onChange={(e) => setValorTxt(maskMoeda(e.target.value))} placeholder="0,00" inputMode="numeric" /></label>
+          </div>
+          <label>Serviço{aberto ? "" : " realizado"}<input value={form.titulo} onChange={set("titulo")} placeholder="Ex: Troca do kit de embreagem" /></label>
           <label>Detalhes do serviço (opcional)<textarea rows={3} value={form.descricao} onChange={set("descricao")} placeholder="O que foi feito, peças trocadas, observações…" /></label>
-          <label>Executado por (opcional)<input value={form.executor || ""} onChange={set("executor")} placeholder="Ex: Oficina X / SEMAN" /></label>
-          <div className="serv-datas">
-            <label>Data do serviço<input value={form.data || ""} onChange={onData} placeholder="dd/mm/aaaa" inputMode="numeric" maxLength={10} onFocus={(e) => e.target.select()} /></label>
-            <label>Garantia (dias)<input value={dias} onChange={(e) => aplicarDias(e.target.value)} placeholder="Ex: 60" inputMode="numeric" /></label>
-            <label>Vence em<input value={form.validade || ""} onChange={onValidade} placeholder="dd/mm/aaaa" inputMode="numeric" maxLength={10} onFocus={(e) => e.target.select()} /></label>
-          </div>
-          <div className="serv-atalhos">
-            <span className="muted-sm">Atalhos:</span>
-            {[[30, "30 dias"], [90, "90 dias"], [180, "6 meses"], [365, "1 ano"]].map(([n, rot]) => <button key={n} type="button" className="serv-atalho" onClick={() => aplicarDias(String(n))}>{rot}</button>)}
-            {(dias !== "" || form.validade) && <button type="button" className="serv-atalho serv-atalho-limpar" onClick={() => { setDias(""); setForm((f) => ({ ...f, validade: "" })); }}>Sem garantia</button>}
-          </div>
-          {((form.data && !dataOk) || !validadeOk) && <div className="muted-sm" style={{ color: "#E01E3C" }}>Digite a data completa no formato dd/mm/aaaa (ex: 23/07/2026).</div>}
-          {validadeAntes && <div className="muted-sm" style={{ color: "#E01E3C" }}>A validade está antes da data do serviço — esse serviço aparecerá como vencido.</div>}
-          <div className="muted-sm" style={{ marginTop: -4 }}>Informe os dias e o vencimento é calculado a partir da data do serviço — ou digite o vencimento direto. Sem garantia: deixe em branco.</div>
+          <label>{aberto ? "Oficina (opcional)" : "Executado por (opcional)"}<input value={form.executor || ""} onChange={set("executor")} placeholder="Ex: Oficina X / SEMAN" /></label>
+          {aberto ? (
+            <>
+              <div className="serv-datas serv-datas-os">
+                <label>Status na PRIME<input list="serv-status-prime" value={form.statusPrime || ""} onChange={set("statusPrime")} placeholder="Ex: Aguardando aprovação" /></label>
+                <label>Data de abertura da OS (opcional)<input value={form.dataAbertura || ""} onChange={(e) => setForm((f) => ({ ...f, dataAbertura: maskDataBR(e.target.value) }))} placeholder="dd/mm/aaaa" inputMode="numeric" maxLength={10} onFocus={(e) => e.target.select()} /></label>
+              </div>
+              <datalist id="serv-status-prime">{STATUS_PRIME_SUGESTOES.map((s) => <option key={s} value={s} />)}</datalist>
+              {!aberturaOk && <div className="muted-sm" style={{ color: "#E01E3C" }}>Digite a data completa no formato dd/mm/aaaa (ex: 23/07/2026).</div>}
+              <div className="muted-sm" style={{ marginTop: -4 }}>A garantia é informada quando o serviço for finalizado.</div>
+            </>
+          ) : (
+            <>
+              <div className="serv-datas">
+                <label>{initial && servEmAberto(initial) ? "Data de entrega" : "Data do serviço"}<input value={form.data || ""} onChange={onData} placeholder="dd/mm/aaaa" inputMode="numeric" maxLength={10} onFocus={(e) => e.target.select()} /></label>
+                <label>Garantia (dias)<input value={dias} onChange={(e) => aplicarDias(e.target.value)} placeholder="Ex: 60" inputMode="numeric" /></label>
+                <label>Vence em<input value={form.validade || ""} onChange={onValidade} placeholder="dd/mm/aaaa" inputMode="numeric" maxLength={10} onFocus={(e) => e.target.select()} /></label>
+              </div>
+              <div className="serv-atalhos">
+                <span className="muted-sm">Atalhos:</span>
+                {[[30, "30 dias"], [90, "90 dias"], [180, "6 meses"], [365, "1 ano"]].map(([n, rot]) => <button key={n} type="button" className="serv-atalho" onClick={() => aplicarDias(String(n))}>{rot}</button>)}
+                {(dias !== "" || form.validade) && <button type="button" className="serv-atalho serv-atalho-limpar" onClick={() => { setDias(""); setForm((f) => ({ ...f, validade: "" })); }}>Sem garantia</button>}
+              </div>
+              {((form.data && !dataOk) || !validadeOk) && <div className="muted-sm" style={{ color: "#E01E3C" }}>Digite a data completa no formato dd/mm/aaaa (ex: 23/07/2026).</div>}
+              {validadeAntes && <div className="muted-sm" style={{ color: "#E01E3C" }}>A validade está antes da data do serviço — esse serviço aparecerá como vencido.</div>}
+              <div className="muted-sm" style={{ marginTop: -4 }}>Informe os dias e o vencimento é calculado a partir da data do serviço — ou digite o vencimento direto. Sem garantia: deixe em branco.</div>
+            </>
+          )}
           <div>
             <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Fotos (até 4)</div>
             {carregando && <div className="muted-sm">Carregando fotos…</div>}
@@ -764,7 +833,7 @@ function ServicoModal({ veiculo, initial, onClose, onSave }) {
         </div>
         <div className="modal-foot">
           <button className="btn-secondary" onClick={onClose}>Cancelar</button>
-          <button className="btn-primary" disabled={!podeSalvar} onClick={() => onSave({ ...form, titulo: form.titulo.trim(), id: form.id || uid(), veiculoId: veiculo.id, veiculoNome: veiculo.nome, nFotos: fotos.length }, fotos)}>Salvar</button>
+          <button className="btn-primary" disabled={!podeSalvar} onClick={salvar}>{modo === "finalizar" ? "Finalizar serviço" : "Salvar"}</button>
         </div>
       </div>
     </div>
@@ -774,13 +843,19 @@ function ServicoModal({ veiculo, initial, onClose, onSave }) {
 function ServicosRelatorioModal({ veiculo, servicos, onClose }) {
   const [incluirFotos, setIncluirFotos] = useState(true);
   const [ocupado, setOcupado] = useState(false);
-  const lista = [...servicos].sort((a, b) => (parseBRDate(b.data) || 0) - (parseBRDate(a.data) || 0));
+  const ordenar = (arr) => [...arr].sort((a, b) => (parseBRDate(b.data) || 0) - (parseBRDate(a.data) || 0));
+  const abertos = ordenar(servicos.filter(servEmAberto)).sort((a, b) => (parseBRDate(b.dataAbertura) || 0) - (parseBRDate(a.dataAbertura) || 0));
+  const finalizados = ordenar(servicos.filter((x) => !servEmAberto(x)));
+  const lista = [...abertos, ...finalizados];
   const r = resumoServicos(lista);
   const nomeArq = "servicos-" + veiculo.nome.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]+/g, "-").toLowerCase();
   const baixarCSV = () => {
     const cel = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
-    const linhas = [["Viatura", "Data do serviço", "Serviço", "Detalhes", "Executado por", "Garantia até", "Situação da garantia"]];
-    lista.forEach((x) => linhas.push([veiculo.nome, x.data, x.titulo, x.descricao || "", x.executor || "", x.validade || "", statusGarantia(x).label]));
+    const linhas = [["Viatura", "Situação", "Nº da OS", "Status na PRIME", "Valor (R$)", "Data de abertura", "Data do serviço", "Serviço", "Detalhes", "Executado por / oficina", "Garantia até", "Situação da garantia"]];
+    lista.forEach((x) => {
+      const ab = servEmAberto(x);
+      linhas.push([veiculo.nome, ab ? "Em aberto" : "Finalizado", numeroOSDe(x), ab ? x.statusPrime || "" : "", numeroParaMoeda(x.valor), ab ? x.dataAbertura || "" : "", ab ? "" : x.data, x.titulo, x.descricao || "", x.executor || "", ab ? "" : x.validade || "", ab ? "" : statusGarantia(x).label]);
+    });
     const csv = "﻿" + linhas.map((l) => l.map(cel).join(";")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a"); a.href = url; a.download = nomeArq + ".csv";
@@ -792,20 +867,25 @@ function ServicosRelatorioModal({ veiculo, servicos, onClose }) {
     const fotosPor = {};
     if (incluirFotos) for (const x of lista) if (x.nFotos) fotosPor[x.id] = await lerFotosServico(x.id);
     const cor = { vigente: "#1E7A4A", vencendo: "#9A6700", vencida: "#E01E3C", sem: "#555" };
-    const linhasT = lista.map((x) => { const st = statusGarantia(x); return `<tr><td>${esc(x.data)}</td><td><b>${esc(x.titulo)}</b>${x.descricao ? "<br>" + esc(x.descricao) : ""}${x.executor ? "<br><i>Executado por: " + esc(x.executor) + "</i>" : ""}${(fotosPor[x.id] || []).length ? '<div class="fotos">' + fotosPor[x.id].map((f) => `<img src="${f}">`).join("") + "</div>" : ""}</td><td>${esc(x.validade || "—")}</td><td style="color:${cor[st.cod]};font-weight:bold">${esc(st.label)}</td></tr>`; }).join("");
+    const corpo = (x) => `<b>${esc(x.titulo)}</b>${x.descricao ? "<br>" + esc(x.descricao) : ""}${x.executor ? "<br><i>" + (servEmAberto(x) ? "Oficina: " : "Executado por: ") + esc(x.executor) + "</i>" : ""}${(fotosPor[x.id] || []).length ? '<div class="fotos">' + fotosPor[x.id].map((f) => `<img src="${f}">`).join("") + "</div>" : ""}`;
+    const linhasA = abertos.map((x) => `<tr><td><b>${esc(numeroOSDe(x) || "—")}</b></td><td>${esc(x.dataAbertura || "—")}</td><td>${corpo(x)}</td><td>${esc(x.statusPrime || "—")}</td><td style="white-space:nowrap">${esc(valorParaTexto(x.valor) || "—")}</td></tr>`).join("");
+    const linhasF = finalizados.map((x) => { const st = statusGarantia(x); return `<tr><td>${esc(numeroOSDe(x) || "—")}</td><td>${esc(x.data)}</td><td>${corpo(x)}</td><td>${esc(x.validade || "—")}</td><td style="color:${cor[st.cod]};font-weight:bold">${esc(st.label)}</td></tr>`; }).join("");
     const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(nomeArq)}</title><style>
       @page{size:A4;margin:14mm;}
       body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#111;}
-      h1{font-size:14px;text-align:center;margin:0;} h2{font-size:12px;text-align:center;margin:2px 0 12px;font-weight:normal;}
+      h1{font-size:14px;text-align:center;margin:0;} h2{font-size:12px;text-align:center;margin:2px 0 12px;font-weight:normal;} h3{font-size:12px;margin:16px 0 0;}
       .meta{display:flex;gap:24px;justify-content:center;margin-bottom:8px;}
-      table{width:100%;border-collapse:collapse;margin-top:8px;} th,td{border:1px solid #444;padding:5px 6px;text-align:left;vertical-align:top;} th{background:#eee;}
+      table{width:100%;border-collapse:collapse;margin-top:6px;} th,td{border:1px solid #444;padding:5px 6px;text-align:left;vertical-align:top;} th{background:#eee;}
       tr{page-break-inside:avoid;} .fotos{margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;} .fotos img{height:90px;border:1px solid #999;}
       </style></head><body>
       <h1>CORPO DE BOMBEIROS MILITAR DA PARAÍBA — 1º BATALHÃO DE BOMBEIRO MILITAR</h1>
       <h2>Seção de Logística (B/4) · Relatório de serviços de manutenção</h2>
       <div class="meta"><span><b>Viatura:</b> ${esc(veiculo.nome)}${veiculo.tipo ? " — " + esc(veiculo.tipo) : ""}</span><span><b>Emitido em:</b> ${new Date().toLocaleDateString("pt-BR")}</span></div>
-      <div class="meta"><span><b>Serviços:</b> ${r.total}</span><span><b>Em garantia:</b> ${r.vigente + r.vencendo}</span><span><b>Vencidos:</b> ${r.vencida}</span><span><b>Sem garantia:</b> ${r.sem}</span></div>
-      <table><tr><th style="width:70px">Data</th><th>Serviço</th><th style="width:80px">Garantia até</th><th style="width:110px">Situação</th></tr>${linhasT || '<tr><td colspan="4">Nenhum serviço registrado.</td></tr>'}</table>
+      <div class="meta"><span><b>Em aberto:</b> ${r.abertos}${r.valorAberto ? " (" + esc(formatCurrency(r.valorAberto)) + ")" : ""}</span><span><b>Finalizados:</b> ${r.finalizados}</span><span><b>Em garantia:</b> ${r.vigente + r.vencendo}</span><span><b>Garantia vencida:</b> ${r.vencida}</span><span><b>Sem garantia:</b> ${r.sem}</span></div>
+      <h3>Serviços em aberto</h3>
+      <table><tr><th style="width:60px">Nº OS</th><th style="width:70px">Abertura</th><th>Serviço</th><th style="width:110px">Status na PRIME</th><th style="width:80px">Valor</th></tr>${linhasA || '<tr><td colspan="5">Nenhum serviço em aberto.</td></tr>'}</table>
+      <h3>Serviços finalizados</h3>
+      <table><tr><th style="width:60px">Nº OS</th><th style="width:70px">Data</th><th>Serviço</th><th style="width:80px">Garantia até</th><th style="width:110px">Situação</th></tr>${linhasF || '<tr><td colspan="5">Nenhum serviço finalizado.</td></tr>'}</table>
       <script>window.onload=function(){setTimeout(function(){window.print();},400);};<\/script>
       </body></html>`;
     const w = window.open("", "_blank");
@@ -818,9 +898,9 @@ function ServicosRelatorioModal({ veiculo, servicos, onClose }) {
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h3>Relatório de serviços — {veiculo.nome}</h3><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
         <div className="modal-body">
-          <div className="muted-sm">{r.total} serviço(s) · {r.vigente + r.vencendo} em garantia · {r.vencida} vencido(s) · {r.sem} sem garantia</div>
+          <div className="muted-sm">{r.abertos} em aberto · {r.finalizados} finalizado(s) · {r.vigente + r.vencendo} em garantia · {r.vencida} vencido(s) · {r.sem} sem garantia</div>
           <label style={{ flexDirection: "row", alignItems: "center", gap: 8, display: "flex" }}><input type="checkbox" checked={incluirFotos} onChange={(e) => setIncluirFotos(e.target.checked)} style={{ width: "auto" }} /> Incluir fotos no PDF</label>
-          <div className="muted-sm">O relatório traz: data, serviço, detalhes, quem executou, validade da garantia e se ainda está valendo.</div>
+          <div className="muted-sm">O relatório traz os serviços em aberto (nº da OS, status na PRIME e valor) e os finalizados (data, serviço, quem executou e garantia).</div>
         </div>
         <div className="modal-foot">
           <button className="btn-secondary" onClick={baixarCSV} disabled={lista.length === 0}><Download size={14} /> Planilha (CSV)</button>
@@ -834,78 +914,121 @@ function ServicosRelatorioModal({ veiculo, servicos, onClose }) {
 function ServicosPanel({ viaturas, embarcacoes, servicos, onSave, onDelete, visaoExterna, askConfirm, onViewPhoto }) {
   const [grupo, setGrupo] = useState("viaturas");
   const [selId, setSelId] = useState(null);
-  const [aberto, setAberto] = useState(null);
-  const [modal, setModal] = useState(null); // null | "novo" | servico
+  const [aba, setAba] = useState("abertos"); // "abertos" | "finalizados"
+  const [expandido, setExpandido] = useState(null);
+  const [modal, setModal] = useState(null); // null | { modo, item }
   const [relatorio, setRelatorio] = useState(false);
   const [busca, setBusca] = useState("");
   const todos = [...viaturas, ...embarcacoes];
   const sel = selId ? todos.find((v) => v.id === selId) : null;
   const doVeiculo = (id) => servicos.filter((x) => x.veiculoId === id);
   const [buscaServ, setBuscaServ] = useState("");
-  const norm = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const norm = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const casa = (x, nb) => [x.titulo, x.descricao, x.executor, x.data, x.statusPrime, numeroOSDe(x), numeroOSDe(x) && "os " + numeroOSDe(x)].some((t) => norm(t).includes(nb));
+  const abrirVeiculo = (v, abaInicial, q) => { setBuscaServ(q || ""); setAba(abaInicial); setExpandido(null); setSelId(v.id); };
 
   if (sel) {
-    const todosDoVeiculo = doVeiculo(sel.id).sort((a, b) => (parseBRDate(b.data) || 0) - (parseBRDate(a.data) || 0));
+    const todosDoVeiculo = doVeiculo(sel.id);
+    const abertos = todosDoVeiculo.filter(servEmAberto).sort((a, b) => (parseBRDate(b.dataAbertura) || 0) - (parseBRDate(a.dataAbertura) || 0));
+    const finalizados = todosDoVeiculo.filter((x) => !servEmAberto(x)).sort((a, b) => (parseBRDate(b.data) || 0) - (parseBRDate(a.data) || 0));
+    const daAba = aba === "abertos" ? abertos : finalizados;
     const nb = norm(buscaServ.trim());
-    const lista = nb ? todosDoVeiculo.filter((x) => [x.titulo, x.descricao, x.executor, x.data].some((t) => norm(t).includes(nb))) : todosDoVeiculo;
+    const lista = nb ? daAba.filter((x) => casa(x, nb)) : daAba;
     const r = resumoServicos(todosDoVeiculo);
     return (
       <>
-        <button className="link-btn" style={{ marginBottom: 10 }} onClick={() => { setSelId(null); setAberto(null); setBuscaServ(""); }}><ChevronLeft size={14} /> Voltar para a lista</button>
+        <button className="link-btn" style={{ marginBottom: 10 }} onClick={() => { setSelId(null); setExpandido(null); setBuscaServ(""); }}><ChevronLeft size={14} /> Voltar para a lista</button>
         <div className="serv-head">
           <div className="serv-head-foto" style={sel.foto ? { background: `${sel.fotoPosX ?? 50}% ${sel.fotoPosY ?? 50}% / cover no-repeat url(${sel.foto})` } : {}}>{!sel.foto && <VIcon tipo={sel.tipo} size={28} />}</div>
           <div className="serv-head-info">
             <h2 className="serv-head-nome">{sel.nome}</h2>
             <div className="muted-sm">{sel.tipo}</div>
             <div className="serv-chips">
-              <span className="serv-chip">{r.total} serviço{r.total === 1 ? "" : "s"}</span>
-              {r.vigente + r.vencendo > 0 && <span className="serv-chip serv-chip-ok">{r.vigente + r.vencendo} em garantia</span>}
-              {r.vencida > 0 && <span className="serv-chip serv-chip-venc">{r.vencida} vencido{r.vencida === 1 ? "" : "s"}</span>}
+              <span className="serv-chip serv-chip-aberto">{r.abertos} em aberto</span>
+              <span className="serv-chip">{r.finalizados} finalizado{r.finalizados === 1 ? "" : "s"}</span>
             </div>
           </div>
           <div className="serv-head-acoes">
             <button className="btn-secondary sm" onClick={() => setRelatorio(true)} disabled={todosDoVeiculo.length === 0}><Download size={14} /> Baixar relatório</button>
-            {!visaoExterna && <button className="btn-primary sm internal-only" onClick={() => setModal("novo")}><Plus size={14} /> Registrar serviço</button>}
+            {!visaoExterna && <button className="btn-primary sm internal-only" onClick={() => setModal({ modo: aba === "abertos" ? "novo-aberto" : "novo-finalizado", item: null })}><Plus size={14} /> Registrar serviço</button>}
           </div>
         </div>
-        {todosDoVeiculo.length > 0 && (
-          <div className="serv-busca-linha">
-            <input className="equipe-busca serv-busca" value={buscaServ} onChange={(e) => setBuscaServ(e.target.value)} placeholder="Buscar serviço pelo nome…" />
-            {nb && <span className="muted-sm">{lista.length} de {todosDoVeiculo.length} serviço(s)</span>}
+        <div className="serv-busca-linha">
+          <div className="toggle">
+            <button className={aba === "abertos" ? "toggle-btn active" : "toggle-btn"} onClick={() => { setAba("abertos"); setExpandido(null); }}>Em aberto ({abertos.length})</button>
+            <button className={aba === "finalizados" ? "toggle-btn active" : "toggle-btn"} onClick={() => { setAba("finalizados"); setExpandido(null); }}>Finalizados ({finalizados.length})</button>
+          </div>
+          {daAba.length > 0 && <input className="equipe-busca serv-busca" value={buscaServ} onChange={(e) => setBuscaServ(e.target.value)} placeholder={aba === "abertos" ? "Buscar pelo nº da OS ou serviço…" : "Buscar serviço pelo nome ou nº da OS…"} />}
+          {nb && daAba.length > 0 && <span className="muted-sm">{lista.length} de {daAba.length} serviço(s)</span>}
+        </div>
+        {aba === "finalizados" && finalizados.length > 0 && (
+          <div className="serv-chips" style={{ margin: "-2px 0 10px" }}>
+            {r.vigente + r.vencendo > 0 && <span className="serv-chip serv-chip-ok">{r.vigente + r.vencendo} em garantia</span>}
+            {r.vencida > 0 && <span className="serv-chip serv-chip-venc">{r.vencida} com garantia vencida</span>}
+            {r.sem > 0 && <span className="serv-chip">{r.sem} sem garantia</span>}
           </div>
         )}
-        {todosDoVeiculo.length === 0 ? (
-          <div className="panel"><div className="empty">Nenhum serviço registrado para esta viatura.{!visaoExterna && " Clique em “Registrar serviço” para começar."}</div></div>
+        {aba === "abertos" && abertos.length > 0 && r.valorAberto > 0 && (
+          <div className="muted-sm" style={{ margin: "-2px 0 10px" }}>Valor total em aberto: <b>{formatCurrency(r.valorAberto)}</b></div>
+        )}
+        {daAba.length === 0 ? (
+          <div className="panel"><div className="empty">{aba === "abertos" ? "Nenhum serviço em aberto para esta viatura." : "Nenhum serviço finalizado para esta viatura."}{!visaoExterna && " Clique em “Registrar serviço” para lançar."}</div></div>
         ) : lista.length === 0 ? (
           <div className="panel"><div className="empty">Nenhum serviço encontrado para “{buscaServ}”.</div></div>
         ) : (
           <div className="serv-lista">
             {lista.map((x) => {
-              const st = statusGarantia(x);
-              const aberta = aberto === x.id;
+              const ab = servEmAberto(x);
+              const st = ab ? null : statusGarantia(x);
+              const os = numeroOSDe(x);
+              const exp = expandido === x.id;
               return (
-                <div key={x.id} className={"serv-item" + (aberta ? " aberto" : "")} style={{ borderLeftColor: st.fg }}>
-                  <button type="button" className="serv-item-top" onClick={() => setAberto(aberta ? null : x.id)}>
+                <div key={x.id} className={"serv-item" + (exp ? " aberto" : "")} style={{ borderLeftColor: ab ? COR_ABERTO.fg : st.fg }}>
+                  <button type="button" className="serv-item-top" onClick={() => setExpandido(exp ? null : x.id)}>
                     <div className="serv-item-main">
-                      <div className="serv-item-titulo">{x.titulo}</div>
-                      <div className="serv-item-meta">{x.data}{x.nFotos ? ` · ${x.nFotos} foto${x.nFotos > 1 ? "s" : ""}` : ""}</div>
+                      {ab ? (
+                        <>
+                          <div className="serv-item-titulo">OS nº {os || "—"}{x.valor != null ? <span className="serv-valor"> · {valorParaTexto(x.valor)}</span> : null}</div>
+                          <div className="serv-item-meta">{x.titulo}{x.dataAbertura ? ` · aberta em ${x.dataAbertura}` : ""}</div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="serv-item-titulo">{x.titulo}</div>
+                          <div className="serv-item-meta">{x.data}{os ? ` · OS nº ${os}` : ""}{x.nFotos ? ` · ${x.nFotos} foto${x.nFotos > 1 ? "s" : ""}` : ""}</div>
+                        </>
+                      )}
                     </div>
-                    <span className="pill serv-pill" style={{ background: st.bg, color: st.fg }}>{st.label}</span>
+                    {ab
+                      ? <span className="pill serv-pill" style={{ background: COR_ABERTO.bg, color: COR_ABERTO.fg }}>{x.statusPrime || "Status não informado"}</span>
+                      : <span className="pill serv-pill" style={{ background: st.bg, color: st.fg }}>{st.label}</span>}
                     <ChevronDown size={16} className="serv-seta" />
                   </button>
-                  {aberta && (
+                  {exp && (
                     <div className="serv-item-corpo">
                       {x.descricao && <div className="serv-desc">{x.descricao}</div>}
-                      <div className="serv-detalhes">
-                        <span><b>Data do serviço:</b> {x.data}</span>
-                        <span><b>Garantia até:</b> {x.validade || "—"}</span>
-                        {x.executor && <span><b>Executado por:</b> {x.executor}</span>}
-                      </div>
+                      {ab ? (
+                        <div className="serv-detalhes">
+                          <span><b>Nº da OS:</b> {os || "—"}</span>
+                          <span><b>Status na PRIME:</b> {x.statusPrime || "—"}</span>
+                          <span><b>Valor:</b> {valorParaTexto(x.valor) || "—"}</span>
+                          {x.dataAbertura && <span><b>Aberta em:</b> {x.dataAbertura}</span>}
+                          {x.executor && <span><b>Oficina:</b> {x.executor}</span>}
+                        </div>
+                      ) : (
+                        <div className="serv-detalhes">
+                          <span><b>Data do serviço:</b> {x.data}</span>
+                          <span><b>Garantia até:</b> {x.validade || "—"}</span>
+                          {os && <span><b>Nº da OS:</b> {os}</span>}
+                          {x.valor != null && <span><b>Valor:</b> {valorParaTexto(x.valor)}</span>}
+                          {x.executor && <span><b>Executado por:</b> {x.executor}</span>}
+                        </div>
+                      )}
                       <ServicoFotos id={x.id} n={x.nFotos || 0} onView={onViewPhoto} />
                       {!visaoExterna && (
                         <div className="serv-item-acoes internal-only">
-                          <button className="btn-secondary sm" onClick={() => setModal(x)}><Pencil size={13} /> Editar</button>
-                          <button className="btn-ghost" onClick={() => askConfirm(`Excluir o serviço “${x.titulo}”?`, () => onDelete(x))}><Trash2 size={13} /> Excluir</button>
+                          {ab && <button className="btn-primary sm" onClick={() => setModal({ modo: "finalizar", item: x })}><CheckCircle2 size={13} /> Finalizar serviço</button>}
+                          <button className="btn-secondary sm" onClick={() => setModal({ modo: "editar", item: x })}><Pencil size={13} /> Editar</button>
+                          <button className="btn-ghost" onClick={() => askConfirm(`Excluir o serviço “${ab ? "OS nº " + (os || "—") + " — " : ""}${x.titulo}”?`, () => onDelete(x))}><Trash2 size={13} /> Excluir</button>
                         </div>
                       )}
                     </div>
@@ -915,7 +1038,7 @@ function ServicosPanel({ viaturas, embarcacoes, servicos, onSave, onDelete, visa
             })}
           </div>
         )}
-        {modal && <ServicoModal veiculo={sel} initial={modal === "novo" ? null : modal} onClose={() => setModal(null)} onSave={(sv, fotos) => { onSave(sv, fotos); setModal(null); }} />}
+        {modal && <ServicoModal veiculo={sel} initial={modal.item} modo={modal.modo} onClose={() => setModal(null)} onSave={(sv, fotos) => { onSave(sv, fotos); setModal(null); if (modal.modo !== "editar") { setAba(servEmAberto(sv) ? "abertos" : "finalizados"); setExpandido(sv.id); } else if (servEmAberto(sv) !== (aba === "abertos")) setAba(servEmAberto(sv) ? "abertos" : "finalizados"); }} />}
         {relatorio && <ServicosRelatorioModal veiculo={sel} servicos={todosDoVeiculo} onClose={() => setRelatorio(false)} />}
       </>
     );
@@ -927,26 +1050,27 @@ function ServicosPanel({ viaturas, embarcacoes, servicos, onSave, onDelete, visa
   const itens = (grupo === "viaturas" ? viaturas : embarcacoes).filter((v) => {
     if (!nq) return true;
     if (norm(v.nome).includes(nq) || norm(v.tipo).includes(nq)) return true;
-    const hits = doVeiculo(v.id).filter((x) => norm(x.titulo).includes(nq) || norm(x.descricao).includes(nq) || norm(x.executor).includes(nq));
-    if (hits.length) { achados[v.id] = hits.length === 1 ? `Serviço: ${hits[0].titulo}` : `${hits.length} serviços encontrados`; return true; }
+    const hits = doVeiculo(v.id).filter((x) => casa(x, nq));
+    if (hits.length) { achados[v.id] = { txt: hits.length === 1 ? (servEmAberto(hits[0]) ? `OS nº ${numeroOSDe(hits[0]) || "—"}: ${hits[0].titulo}` : `Serviço: ${hits[0].titulo}`) : `${hits.length} serviços encontrados`, aba: hits.some(servEmAberto) ? "abertos" : "finalizados" }; return true; }
     return false;
   });
   return (
     <>
       <div className="section-head"><h2>Serviços de manutenção</h2></div>
-      <div className="muted-sm" style={{ marginBottom: 10 }}>Clique em uma viatura para ver os serviços já feitos e as validades.</div>
+      <div className="muted-sm" style={{ marginBottom: 10 }}>Clique em uma viatura para ver os serviços em aberto e os finalizados.</div>
       <div className="equipe-toolbar">
         <div className="toggle">
           <button className={grupo === "viaturas" ? "toggle-btn active" : "toggle-btn"} onClick={() => setGrupo("viaturas")}>Viaturas</button>
           <button className={grupo === "embarcacoes" ? "toggle-btn active" : "toggle-btn"} onClick={() => setGrupo("embarcacoes")}>Embarcações</button>
         </div>
-        <input className="equipe-busca" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar viatura ou serviço…" />
+        <input className="equipe-busca" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar viatura, serviço ou nº da OS…" />
       </div>
       <div className="grid-vehicles serv-grid">
         {itens.map((v) => {
           const r = resumoServicos(doVeiculo(v.id));
+          const ach = q && achados[v.id];
           return (
-            <button key={v.id} type="button" className="vcard serv-card" onClick={() => { setBuscaServ(q); setSelId(v.id); }}>
+            <div key={v.id} role="button" tabIndex={0} className="vcard serv-card" onClick={() => abrirVeiculo(v, ach ? ach.aba : r.abertos > 0 ? "abertos" : "finalizados", ach ? q : "")} onKeyDown={(e) => { if (e.key === "Enter") abrirVeiculo(v, r.abertos > 0 ? "abertos" : "finalizados", ""); }}>
               <div className="vcard-media serv-card-media" style={v.foto ? { background: `${v.fotoPosX ?? 50}% ${v.fotoPosY ?? 50}% / cover no-repeat url(${v.foto})` } : {}}>
                 {!v.foto && <VIcon tipo={v.tipo} size={44} />}
               </div>
@@ -954,11 +1078,16 @@ function ServicosPanel({ viaturas, embarcacoes, servicos, onSave, onDelete, visa
                 <div className="vcard-name">{v.nome}</div>
                 <div className="vcard-type">{v.tipo}</div>
                 <div className="serv-chips">
-                  <span className="serv-chip">{r.total === 0 ? "Nenhum serviço registrado" : `${r.total} serviço${r.total === 1 ? "" : "s"}`}</span>
-                  {q && achados[v.id] && <span className="serv-chip serv-chip-ok">{achados[v.id]}</span>}
+                  {r.total === 0 ? <span className="serv-chip">Nenhum serviço registrado</span> : (
+                    <>
+                      <button type="button" className={"serv-chip serv-chip-btn" + (r.abertos > 0 ? " serv-chip-aberto" : "")} title="Ver serviços em aberto" onClick={(e) => { e.stopPropagation(); abrirVeiculo(v, "abertos", ""); }}>{r.abertos} em aberto</button>
+                      <button type="button" className="serv-chip serv-chip-btn" title="Ver serviços finalizados" onClick={(e) => { e.stopPropagation(); abrirVeiculo(v, "finalizados", ""); }}>{r.finalizados} finalizado{r.finalizados === 1 ? "" : "s"}</button>
+                    </>
+                  )}
+                  {ach && <span className="serv-chip serv-chip-ok">{ach.txt}</span>}
                 </div>
               </div>
-            </button>
+            </div>
           );
         })}
         {itens.length === 0 && <div className="panel"><div className="empty">Nada encontrado.</div></div>}
@@ -4984,6 +5113,13 @@ const CSS = `
 .serv-chip{display:inline-flex;background:#EEF1F8;color:#4A5578;border-radius:20px;padding:3px 9px;font-size:11px;font-weight:700;}
 .serv-chip-ok{background:#DDF4E7;color:#1E7A4A;}
 .serv-chip-venc{background:#FFE2E6;color:#E01E3C;}
+.serv-chip-aberto{background:#FFEDD5;color:#B45309;}
+.serv-chip-btn{border:0;cursor:pointer;font:inherit;font-size:11px;font-weight:700;}
+.serv-chip-btn:hover{filter:brightness(.95);box-shadow:0 0 0 1px rgba(0,0,0,.12) inset;}
+.serv-situacao{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.serv-datas-os{grid-template-columns:1fr 1fr !important;}
+.serv-valor{font-weight:700;color:#1E7A4A;}
+.serv-card:focus-visible{outline:2px solid #1D4ED8;outline-offset:2px;}
 .serv-head{display:flex;gap:14px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:14px;margin-bottom:14px;}
 .serv-head-foto{width:84px;height:84px;border-radius:12px;background:#EEF1F8;display:flex;align-items:center;justify-content:center;color:#9AA6BF;flex-shrink:0;}
 .serv-head-info{flex:1;min-width:180px;}
