@@ -2840,10 +2840,12 @@ function praiaNovoServico(data, responsavel, matricula) {
 }
 function praiaGrupoAtivado(g) {
   return {
-    id: g.id, nome: g.nome, tipo: g.tipo, ident: g.tipo === "extra" ? "" : undefined, ativadoEm: agoraFormatado(),
-    itens: g.itens.map((it) => ({ id: it.id, nome: it.nome, n: !!it.n, r: it.r || 0, b: it.b || 0, qtd: it.q == null ? "" : String(it.q), numero: "", pago: false, recebido: false, qtdRecebida: "" })),
+    id: g.id, nome: g.nome, tipo: g.tipo, ident: g.tipo === "extra" || g.tipo === "coordenacao" ? "" : undefined, ativadoEm: agoraFormatado(),
+    itens: g.itens.map((it) => ({ id: it.id, nome: it.nome, n: praiaTemNumero(it), r: it.r || 0, b: it.b || 0, qtd: it.q == null ? "" : String(it.q), numero: "", pago: false, recebido: false, qtdRecebida: "" })),
   };
 }
+function praiaTemNumero(it) { return !!it.n || /radio/.test(praiaNorm(it.nome)); }
+function praiaRotuloIdent(g) { if (g.tipo === "coordenacao") return "Nome do " + g.nome.toLowerCase(); return /vtr/i.test(g.nome) ? "Prefixo da VTR" : "Identificação"; }
 function praiaNomeGrupo(g) { return g.ident ? `${g.nome} (${g.ident})` : g.nome; }
 function praiaResumo(sv) {
   let total = 0, pagos = 0, recebidos = 0, faltando = 0;
@@ -2944,6 +2946,7 @@ function PraiaAbrirModal({ militares, hojeStr, onClose, onSave }) {
   const [data, setData] = useState(hojeStr);
   const [nome, setNome] = useState("");
   const [mat, setMat] = useState("");
+  const [coord, setCoord] = useState("");
   const onNome = (v) => { setNome(v); const m = militares.find((x) => x.nome === v); if (m && m.matricula) setMat(m.matricula); };
   const ok = dataValidaBR(data) && nome.trim() && mat.trim();
   return (
@@ -2957,11 +2960,12 @@ function PraiaAbrirModal({ militares, hojeStr, onClose, onSave }) {
             <label>Matrícula<input value={mat} onChange={(e) => setMat(e.target.value)} placeholder="Ex: 524172" /></label>
             <label>Serviço do dia<input value={data} onChange={(e) => setData(maskDataBR(e.target.value))} placeholder="dd/mm/aaaa" inputMode="numeric" maxLength={10} /></label>
           </div>
-          <div className="muted-sm">Depois de abrir, ative cada posto e embarcação que vai funcionar hoje.</div>
+          <label>Coordenador do serviço (opcional)<input list="praia-militares" value={coord} onChange={(e) => setCoord(e.target.value)} placeholder="Posto/graduação e nome" /></label>
+          <div className="muted-sm">Depois de abrir, ative cada posto e embarcação que vai funcionar hoje. Informando o coordenador, o card dele já vem ativo com o nome.</div>
         </div>
         <div className="modal-foot">
           <button className="btn-secondary" onClick={onClose}>Cancelar</button>
-          <button className="btn-primary" disabled={!ok} onClick={() => onSave(data, nome.trim(), mat.trim())}>Abrir serviço</button>
+          <button className="btn-primary" disabled={!ok} onClick={() => onSave(data, nome.trim(), mat.trim(), coord.trim())}>Abrir serviço</button>
         </div>
       </div>
     </div>
@@ -3098,7 +3102,7 @@ function PraiaAlteracaoItem({ a, visaoExterna, onResolver, onReabrir, onEditar, 
   );
 }
 
-function PraiaCard({ g, ativo, fallbackFoto, nAlt, onClick }) {
+function PraiaCard({ g, ativo, fallbackFoto, nAlt, onClick, edita, onIdent, onRadio }) {
   const foto = usePraiaFoto(g, fallbackFoto);
   let chip = <span className="serv-chip">Inativo</span>;
   let cls = "";
@@ -3108,18 +3112,35 @@ function PraiaCard({ g, ativo, fallbackFoto, nAlt, onClick }) {
     else if (ent === tot && tot > 0) { chip = <span className="serv-chip praia-chip-ativo">Ativo · tudo entregue{dev ? ` · ${dev} devolvido(s)` : ""}</span>; cls = " ativo"; }
     else { chip = <span className="serv-chip serv-chip-aberto">Ativo · {ent}/{tot} entregues</span>; cls = " ativo"; }
   }
+  const radios = ativo ? ativo.itens.filter(praiaTemNumero) : [];
+  const temIdent = ativo && (ativo.tipo === "coordenacao" || ativo.tipo === "extra");
+  const parar = (e) => e.stopPropagation();
   return (
-    <button type="button" className={"vcard serv-card praia-card" + cls} onClick={onClick}>
+    <div role="button" tabIndex={0} className={"vcard serv-card praia-card" + cls} onClick={onClick} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) onClick(); }}>
       <div className="vcard-media serv-card-media" style={foto ? { background: `center / cover no-repeat url(${foto})` } : {}}>
         {!foto && praiaIconeTipo(g.tipo, 44)}
         {ativo && <span className="praia-card-flag">ATIVO</span>}
       </div>
       <div className="vcard-body">
-        <div className="vcard-name">{praiaNomeGrupo(ativo || g)}</div>
+        <div className="vcard-name">{g.nome}</div>
         <div className="vcard-type">{g.itens.length} materiais no checklist</div>
+        {(temIdent || radios.length > 0) && (
+          <div className="praia-card-campos" onClick={parar}>
+            {temIdent && (
+              <label>{praiaRotuloIdent(ativo)}
+                {edita ? <input value={ativo.ident || ""} onChange={(e) => onIdent(e.target.value)} placeholder={ativo.tipo === "coordenacao" ? "Posto/grad. e nome" : ""} /> : <b>{ativo.ident || "—"}</b>}
+              </label>
+            )}
+            {radios.map((it, i) => (
+              <label key={it.id}>{radios.length > 1 ? `Rádio ${i + 1} nº` : "Rádio nº"}
+                {edita ? <input value={it.numero || ""} onChange={(e) => onRadio(it.id, e.target.value.slice(0, 12))} placeholder="Nº do rádio" /> : <b>{it.numero || "—"}</b>}
+              </label>
+            ))}
+          </div>
+        )}
         <div className="serv-chips">{chip}{nAlt > 0 && <span className="serv-chip serv-chip-venc">{nAlt} pendência{nAlt > 1 ? "s" : ""}</span>}</div>
       </div>
-    </button>
+    </div>
   );
 }
 
@@ -3161,10 +3182,12 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
   const upAtivo = (gid, fn) => persistir({ ...sv, grupos: sv.grupos.map((g) => (g.id === gid ? fn(g) : g)) });
   const upItem = (gid, iid, fn) => upAtivo(gid, (g) => ({ ...g, itens: g.itens.map((it) => (it.id === iid ? fn(it) : it)) }));
 
-  const criarServico = async (data, nome, mat) => {
+  const criarServico = async (data, nome, mat, coord) => {
     const novo = praiaNovoServico(data, nome, mat);
+    const gCoord = coord && modelo.find((g) => g.tipo === "coordenacao" && /coordenador/i.test(g.nome));
+    if (gCoord) novo.grupos = [{ ...praiaGrupoAtivado(gCoord), ident: coord }];
     try { await window.storage.set("b4-praia-serv-" + novo.id, JSON.stringify(novo), true); } catch (e) { alert("Não foi possível abrir o serviço. Verifique a internet."); return; }
-    onSaveServicos([{ id: novo.id, data, responsavel: nome, matricula: mat, status: "aberto", abertoEm: novo.abertoEm, resumo: praiaResumo(novo), ativos: 0 }, ...servicos]);
+    onSaveServicos([{ id: novo.id, data, responsavel: nome, matricula: mat, status: "aberto", abertoEm: novo.abertoEm, resumo: praiaResumo(novo), ativos: novo.grupos.length }, ...servicos]);
     setDet(novo); setAbrirOpen(false);
   };
   const ativar = (g) => persistir({ ...sv, grupos: [...sv.grupos, praiaGrupoAtivado(g)] }, true);
@@ -3292,8 +3315,8 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
               <span className="praia-col">Entregue</span>
               <span className="praia-col">Devolvido</span>
             </div>
-            {ga.tipo === "extra" && (
-              <label className="praia-ident">Identificação<input value={ga.ident || ""} disabled={!edita} onChange={(e) => upAtivo(ga.id, (x) => ({ ...x, ident: e.target.value }))} placeholder={/vtr/i.test(ga.nome) ? "Prefixo da VTR" : "Nº do AR"} /></label>
+            {(ga.tipo === "extra" || ga.tipo === "coordenacao") && (
+              <label className="praia-ident">{praiaRotuloIdent(ga)}<input value={ga.ident || ""} disabled={!edita} onChange={(e) => upAtivo(ga.id, (x) => ({ ...x, ident: e.target.value }))} placeholder={ga.tipo === "coordenacao" ? "Posto/grad. e nome" : /vtr/i.test(ga.nome) ? "Prefixo da VTR" : "Nº do AR"} /></label>
             )}
             {ga.itens.map((it) => {
               const multi = praiaNum(it.qtd) > 1;
@@ -3305,7 +3328,7 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
                     <div className="praia-check-campos">
                       <span className="muted-sm">Qtd</span>
                       <input className={"praia-qtd" + (it.pago && it.qtd === "" ? " precisa" : "")} value={it.qtd} disabled={!edita} inputMode="numeric" onFocus={(e) => e.target.select()} onChange={(e) => upItem(ga.id, it.id, (x) => ({ ...x, qtd: e.target.value.replace(/\D/g, "").slice(0, 3) }))} />
-                      {it.n && <><span className="muted-sm">Nº</span><input className="praia-num" value={it.numero} disabled={!edita} onChange={(e) => upItem(ga.id, it.id, (x) => ({ ...x, numero: e.target.value.slice(0, 12) }))} /></>}
+                      {praiaTemNumero(it) && <><span className="muted-sm">Rádio nº</span><input className="praia-num" value={it.numero} disabled={!edita} onChange={(e) => upItem(ga.id, it.id, (x) => ({ ...x, numero: e.target.value.slice(0, 12) }))} /></>}
                       {multi && it.recebido && <span className="praia-rec-qtd">voltaram <input className="praia-qtd" value={it.qtdRecebida} disabled={!edita} inputMode="numeric" onFocus={(e) => e.target.select()} onChange={(e) => { const v = e.target.value.replace(/\D/g, "").slice(0, 3); upItem(ga.id, it.id, (x) => ({ ...x, qtdRecebida: v === "" ? "" : String(Math.min(praiaNum(v), praiaNum(x.qtd))) })); }} /> de {it.qtd}</span>}
                     </div>
                   </div>
@@ -3346,7 +3369,7 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
           {todos.map((g) => {
             const ga = sv ? sv.grupos.find((x) => x.id === g.id) : null;
             const nAlt = abertas.filter((a) => a.grupo === praiaNomeGrupo(ga || g) || a.grupo === g.nome).length;
-            return <PraiaCard key={g.id} g={g} ativo={ga} fallbackFoto={fotoEmb(g)} nAlt={nAlt} onClick={() => setGrupoSel(g.id)} />;
+            return <PraiaCard key={g.id} g={g} ativo={ga} fallbackFoto={fotoEmb(g)} nAlt={nAlt} onClick={() => setGrupoSel(g.id)} edita={edita} onIdent={(v) => upAtivo(g.id, (x) => ({ ...x, ident: v }))} onRadio={(iid, v) => upItem(g.id, iid, (x) => ({ ...x, numero: v }))} />;
           })}
           {!visaoExterna && (sec.tipo === "posto" || sec.tipo === "embarcacao") && (
             <button type="button" className="praia-card-add internal-only" onClick={() => setGrupoModal({ tipoNovo: sec.tipo })}><Plus size={26} /><span>Adicionar {sec.tipo === "posto" ? "posto" : "embarcação"}</span></button>
@@ -3377,7 +3400,7 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
         <div className="panel praia-servico-bar">
           <div>
             <div className="praia-pend-titulo" style={{ color: "var(--ink)" }}><LifeBuoy size={15} /> Serviço do dia {sv.data}</div>
-            <div className="muted-sm">Responsável: <b>{militarLabel}</b> · aberto em {sv.abertoEm}</div>
+            <div className="muted-sm">Responsável: <b>{militarLabel}</b> · aberto em {sv.abertoEm}{(() => { const c = sv.grupos.find((g) => g.tipo === "coordenacao" && /coordenador/i.test(g.nome) && g.ident); return c ? <> · Coordenador: <b>{c.ident}</b></> : null; })()}</div>
             <div className="serv-chips">
               <span className="serv-chip praia-chip-ativo">{sv.grupos.filter((g) => g.tipo === "posto").length} posto(s) ativo(s)</span>
               <span className="serv-chip praia-chip-ativo">{sv.grupos.filter((g) => g.tipo === "embarcacao").length} embarcação(ões) ativa(s)</span>
@@ -5877,6 +5900,11 @@ const CSS = `
 .praia-servico-bar.fechado{border-left-color:#9AA6BF;background:var(--panel);}
 .praia-servico-bar.anterior{border-left-color:#5B6585;background:#F4F6FB;}
 .praia-chip-ativo{background:#E3ECFF;color:#1D4ED8;}
+.praia-card-campos{display:flex;flex-direction:column;gap:6px;margin-top:8px;cursor:default;}
+.praia-card-campos label{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:700;color:var(--muted);}
+.praia-card-campos input{flex:1;min-width:0;font-size:12.5px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:inherit;color:var(--ink);}
+.praia-card-campos b{color:var(--ink);font-size:12.5px;}
+
 .praia-secao-head{display:flex;align-items:baseline;gap:12px;margin-bottom:10px;}
 .praia-secao-head h3{margin:0;font-size:16px;}
 .praia-card .vcard-media{position:relative;}
