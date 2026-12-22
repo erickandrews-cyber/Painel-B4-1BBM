@@ -2780,6 +2780,682 @@ function salvamarLembretesDoDia(lembretes, dia) {
 }
 const SALVAMAR_DIAS_LONGOS = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado"];
 
+/* ---------------- SALVAMAR — Serviço de Praia ---------------- */
+// Modelo padrão da "Relação de materiais — Serviço de praia". Pode ser alterado em "Editar postos e materiais".
+// q = quantidade padrão (null = preencher no dia); n = tem número (rádio); r = rádios e b = baterias que conta no total.
+const PRAIA_ITENS_POSTO = (extra) => [
+  { nome: "Kit APH", q: 1 }, { nome: "KIT Life", q: 1 }, { nome: "Kit Sinais vitais", q: 1 }, { nome: "Garrafa de água", q: 1 },
+  { nome: "Rescues", q: null }, ...(extra || [{ nome: "Guarda sol", q: null }, { nome: "Cadeiras", q: null }]),
+  { nome: "Rádio + 2 bat.", q: 1, n: true, r: 1, b: 2 },
+];
+const PRAIA_ITENS_EMB = () => [{ nome: "Rádio + Bolsa", q: 1, n: true, r: 1 }, { nome: "Capacete", q: 1 }, { nome: "Colete", q: 1 }, { nome: "Garrafa d'água", q: 1 }];
+const PRAIA_ITENS_COORD = () => [{ nome: "Kit APH", q: 1 }, { nome: "KIT Life", q: 1 }, { nome: "Kit Sinais vitais", q: 1 }, { nome: "Rescues", q: 1 }, { nome: "Rádio", q: 1, n: true, r: 1 }];
+const SEED_PRAIA_MODELO = [
+  { nome: "Posto Manaíra", tipo: "posto", itens: PRAIA_ITENS_POSTO() },
+  { nome: "Posto Busto", tipo: "posto", itens: [...PRAIA_ITENS_POSTO([{ nome: "Cadeiras", q: null }]), { nome: "Kit manutenção / AQS 06", q: 1 }, { nome: "Combustível / AQS 06", q: 1 }] },
+  { nome: "Posto SESC", tipo: "posto", itens: PRAIA_ITENS_POSTO() },
+  { nome: "Posto Seixas", tipo: "posto", itens: PRAIA_ITENS_POSTO([]) },
+  { nome: "Posto Penha", tipo: "posto", itens: PRAIA_ITENS_POSTO() },
+  { nome: "Posto Jacarapé", tipo: "posto", itens: PRAIA_ITENS_POSTO() },
+  { nome: "Posto Praia do Sol", tipo: "posto", itens: PRAIA_ITENS_POSTO([{ nome: "Cadeiras", q: null }]) },
+  { nome: "Posto Gramame Norte", tipo: "posto", itens: PRAIA_ITENS_POSTO() },
+  { nome: "MSA 09", tipo: "embarcacao", itens: PRAIA_ITENS_EMB() },
+  { nome: "BIS 04", tipo: "embarcacao", itens: PRAIA_ITENS_EMB() },
+  { nome: "MSA 13", tipo: "embarcacao", itens: PRAIA_ITENS_EMB() },
+  { nome: "BIS 21", tipo: "embarcacao", itens: PRAIA_ITENS_EMB() },
+  { nome: "Coordenador", tipo: "coordenacao", itens: PRAIA_ITENS_COORD() },
+  { nome: "Comandante", tipo: "coordenacao", itens: PRAIA_ITENS_COORD() },
+  { nome: "AR extra", tipo: "extra", itens: [{ nome: "Rádio + 2 bat.", q: 1, n: true, r: 1, b: 2 }] },
+  { nome: "VTR extra", tipo: "extra", itens: [{ nome: "Rádio + 2 bat.", q: 1, n: true, r: 1, b: 2 }] },
+].map((g, i) => ({ ...g, id: "g" + (i + 1), itens: g.itens.map((it, j) => ({ ...it, id: "g" + (i + 1) + "i" + (j + 1) })) }));
+
+const PRAIA_SECOES = [
+  { tipo: "posto", label: "Postos de guarda-vidas" },
+  { tipo: "embarcacao", label: "Embarcações" },
+  { tipo: "coordenacao", label: "Coordenação" },
+  { tipo: "extra", label: "Extras" },
+];
+const PRAIA_TOTAIS = ["Kit APH", "KIT Life", "Kit Sinais vitais", "Garrafa de água", "Rescues", "Guarda sol", "Cadeiras", "Rádio", "Baterias"];
+const PRAIA_TIPOS_ALT = [
+  { key: "falta", label: "Faltando", fg: "#E01E3C", bg: "#FFE2E6" },
+  { key: "avaria", label: "Avariado / com defeito", fg: "#B45309", bg: "#FFEDD5" },
+  { key: "reposicao", label: "Precisa repor / solicitar", fg: "#1D4ED8", bg: "#E3ECFF" },
+  { key: "outro", label: "Outro", fg: "#596385", bg: "#E8EDF7" },
+];
+const praiaTipoAlt = (k) => PRAIA_TIPOS_ALT.find((t) => t.key === k) || PRAIA_TIPOS_ALT[3];
+function praiaNum(v) { const n = parseInt(String(v == null ? "" : v).replace(/\D/g, ""), 10); return isNaN(n) ? 0 : n; }
+function praiaNorm(t) { return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
+// Quanto cada item conta nos totais da relação.
+function praiaContagem(it, qtd) {
+  const out = {};
+  const nm = praiaNorm(it.nome);
+  if (it.r || /radio/.test(nm)) { out["Rádio"] = (it.r || 1) * qtd; if (it.b) out["Baterias"] = it.b * qtd; return out; }
+  if (/garrafa/.test(nm)) { out["Garrafa de água"] = qtd; return out; }
+  const alvo = PRAIA_TOTAIS.find((t) => praiaNorm(t) === nm);
+  if (alvo) out[alvo] = qtd;
+  return out;
+}
+function praiaNovoServico(data, responsavel, matricula) {
+  return { id: uid(), data, responsavel, matricula, status: "aberto", abertoEm: agoraFormatado(), observacoes: "", grupos: [] };
+}
+function praiaGrupoAtivado(g) {
+  return {
+    id: g.id, nome: g.nome, tipo: g.tipo, ident: g.tipo === "extra" ? "" : undefined, ativadoEm: agoraFormatado(),
+    itens: g.itens.map((it) => ({ id: it.id, nome: it.nome, n: !!it.n, r: it.r || 0, b: it.b || 0, qtd: it.q == null ? "" : String(it.q), numero: "", pago: false, recebido: false, qtdRecebida: "" })),
+  };
+}
+function praiaNomeGrupo(g) { return g.ident ? `${g.nome} (${g.ident})` : g.nome; }
+function praiaResumo(sv) {
+  let total = 0, pagos = 0, recebidos = 0, faltando = 0;
+  (sv.grupos || []).forEach((g) => g.itens.forEach((it) => {
+    total += 1;
+    if (it.pago) {
+      pagos += 1;
+      if (it.recebido) { recebidos += 1; if (praiaNum(it.qtd) > 1 && it.qtdRecebida !== "" && praiaNum(it.qtdRecebida) < praiaNum(it.qtd)) faltando += 1; }
+    }
+  }));
+  return { total, pagos, recebidos, faltando };
+}
+function praiaTotais(sv, campo) {
+  const t = {}; PRAIA_TOTAIS.forEach((k) => (t[k] = 0));
+  (sv.grupos || []).forEach((g) => g.itens.forEach((it) => {
+    if (campo === "pago" && !it.pago) return;
+    if (campo === "recebido" && !(it.pago && it.recebido)) return;
+    const q = campo === "recebido" && it.qtdRecebida !== "" ? praiaNum(it.qtdRecebida) : (praiaNum(it.qtd) || (it.qtd === "" ? 0 : 1));
+    const c = praiaContagem(it, q);
+    Object.keys(c).forEach((k) => (t[k] += c[k]));
+  }));
+  return t;
+}
+// Itens entregues que não voltaram (ou voltaram em menor quantidade).
+function praiaPendenciasRecebimento(sv) {
+  const out = [];
+  (sv.grupos || []).forEach((g) => g.itens.forEach((it) => {
+    if (!it.pago) return;
+    const grupoNome = g.ident ? `${g.nome} (${g.ident})` : g.nome;
+    const desc = it.nome + (it.numero ? ` nº ${it.numero}` : "");
+    if (!it.recebido) out.push({ grupo: grupoNome, item: desc, texto: `Não voltou: ${desc}${praiaNum(it.qtd) > 1 ? ` (${praiaNum(it.qtd)} entregues)` : ""}.` });
+    else if (praiaNum(it.qtd) > 1 && it.qtdRecebida !== "" && praiaNum(it.qtdRecebida) < praiaNum(it.qtd)) out.push({ grupo: grupoNome, item: desc, texto: `${desc}: entregues ${praiaNum(it.qtd)}, recebidos ${praiaNum(it.qtdRecebida)} (faltam ${praiaNum(it.qtd) - praiaNum(it.qtdRecebida)}).` });
+  }));
+  return out;
+}
+async function praiaLerServico(id) {
+  try { const res = await window.storage.get("b4-praia-serv-" + id, true); return JSON.parse(res.value); } catch (e) { return null; }
+}
+
+function praiaImprimir(sv, alteracoes) {
+  const esc = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
+  const tp = praiaTotais(sv, "pago"), tr = praiaTotais(sv, "recebido");
+  const blocos = PRAIA_SECOES.map((sec) => {
+    const gs = sv.grupos.filter((g) => g.tipo === sec.tipo);
+    if (!gs.length && !sv.grupos.length) return "";
+    if (!gs.length) return "";
+    return `<h3>${esc(sec.label)}</h3><div class="grade">` + gs.map((g) => `<table><tr><th colspan="5">${esc(g.nome)}${g.ident ? " — " + esc(g.ident) : ""}</th></tr><tr class="sub"><td>Material</td><td>Qtd</td><td>Nº</td><td>Entr.</td><td>Dev.</td></tr>` +
+      g.itens.map((it) => `<tr><td>${esc(it.nome)}</td><td>${esc(it.qtd)}</td><td>${esc(it.numero)}</td><td class="c">${it.pago ? "✔" : ""}</td><td class="c">${it.pago && it.recebido ? (it.qtdRecebida !== "" && praiaNum(it.qtd) > 1 ? esc(it.qtdRecebida) : "✔") : ""}</td></tr>`).join("") + "</table>").join("") + "</div>";
+  }).join("");
+  const alts = alteracoes.map((a) => `<tr><td>${esc(praiaTipoAlt(a.tipo).label)}</td><td>${esc([a.grupo, a.item].filter(Boolean).join(" · ") || "—")}</td><td>${esc(a.texto)}${a.providencia ? "<br><i>Providência: " + esc(a.providencia) + "</i>" : ""}</td><td>${a.resolvido ? "Resolvida em " + esc(a.resolvidoEm) : "Em aberto"}</td></tr>`).join("");
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>praia-${esc(sv.data.replace(/\//g, "-"))}</title><style>
+    @page{size:A4;margin:10mm;} body{font-family:Arial,Helvetica,sans-serif;font-size:9.5px;color:#111;}
+    h1{font-size:13px;text-align:center;margin:0;} h2{font-size:11px;text-align:center;margin:2px 0 8px;font-weight:normal;} h3{font-size:10.5px;margin:10px 0 4px;}
+    .meta{display:flex;gap:24px;justify-content:center;margin-bottom:6px;font-size:10.5px;}
+    .grade{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;} table{width:100%;border-collapse:collapse;} th,td{border:1px solid #444;padding:2px 4px;text-align:left;vertical-align:top;}
+    th{background:#ddd;text-align:center;} tr.sub td{background:#f1f1f1;font-weight:bold;} td.c{text-align:center;} table{page-break-inside:avoid;}
+    .tot td{text-align:center;} .obs{border:1px solid #444;padding:6px;min-height:30px;}
+    </style></head><body>
+    <h1>CORPO DE BOMBEIROS MILITAR DA PARAÍBA — 1º BATALHÃO DE BOMBEIRO MILITAR</h1>
+    <h2>SALVAMAR · Relação de materiais — Serviço de praia</h2>
+    <div class="meta"><span><b>Serviço do dia:</b> ${esc(sv.data)}</span><span><b>Responsável:</b> ${esc(sv.responsavel)}${sv.matricula ? " — mat. " + esc(sv.matricula) : ""}</span><span><b>Situação:</b> ${sv.status === "encerrado" ? "Encerrado em " + esc(sv.encerradoEm || "") : "Em andamento"}</span></div>
+    ${blocos}
+    <h3>Total</h3><table class="tot"><tr><td></td>${PRAIA_TOTAIS.map((k) => `<th>${esc(k)}</th>`).join("")}</tr><tr><th>Entregue</th>${PRAIA_TOTAIS.map((k) => `<td>${tp[k]}</td>`).join("")}</tr><tr><th>Devolvido</th>${PRAIA_TOTAIS.map((k) => `<td>${tr[k]}</td>`).join("")}</tr></table>
+    <h3>Alterações</h3><table><tr><th style="width:90px">Tipo</th><th style="width:140px">Local / material</th><th>Descrição</th><th style="width:100px">Situação</th></tr>${alts || '<tr><td colspan="4">Nenhuma alteração registrada.</td></tr>'}</table>
+    <h3>Observações</h3><div class="obs">${esc(sv.observacoes || "")}</div>
+    <script>window.onload=function(){setTimeout(function(){window.print();},400);};<\/script></body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) { alert("O navegador bloqueou a nova janela. Permita pop-ups para este site e tente de novo."); return; }
+  w.document.open(); w.document.write(html); w.document.close();
+}
+
+const praiaFotoCache = {};
+function usePraiaFoto(g, fallback) {
+  const [foto, setFoto] = useState(() => (g && praiaFotoCache[g.id + ":" + (g.fotoV || 0)]) || null);
+  useEffect(() => {
+    let vivo = true;
+    if (!g || !g.fotoV) { setFoto(null); return; }
+    const k = g.id + ":" + g.fotoV;
+    if (praiaFotoCache[k]) { setFoto(praiaFotoCache[k]); return; }
+    window.storage.get("b4-praia-foto-" + g.id, true).then((res) => { const v = JSON.parse(res.value); praiaFotoCache[k] = v; if (vivo) setFoto(v); }).catch(() => {});
+    return () => { vivo = false; };
+  }, [g && g.id, g && g.fotoV]);
+  return foto || fallback || null;
+}
+function praiaIconeTipo(tipo, size) {
+  if (tipo === "embarcacao") return <Anchor size={size} strokeWidth={1.4} />;
+  if (tipo === "coordenacao") return <Users size={size} strokeWidth={1.4} />;
+  if (tipo === "extra") return <Truck size={size} strokeWidth={1.4} />;
+  return <LifeBuoy size={size} strokeWidth={1.4} />;
+}
+function praiaItensPadrao(tipo) {
+  const base = tipo === "posto" ? PRAIA_ITENS_POSTO() : tipo === "embarcacao" ? PRAIA_ITENS_EMB() : tipo === "coordenacao" ? PRAIA_ITENS_COORD() : [{ nome: "Rádio + 2 bat.", q: 1, n: true, r: 1, b: 2 }];
+  return base.map((it) => ({ ...it, id: uid() }));
+}
+const PRAIA_TIPO_NOME = { posto: "posto", embarcacao: "embarcação", coordenacao: "coordenação", extra: "extra" };
+
+function PraiaAbrirModal({ militares, hojeStr, onClose, onSave }) {
+  const [data, setData] = useState(hojeStr);
+  const [nome, setNome] = useState("");
+  const [mat, setMat] = useState("");
+  const onNome = (v) => { setNome(v); const m = militares.find((x) => x.nome === v); if (m && m.matricula) setMat(m.matricula); };
+  const ok = dataValidaBR(data) && nome.trim() && mat.trim();
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3>Abrir serviço de praia</h3><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
+        <div className="modal-body">
+          <label>Responsável pelo serviço<input list="praia-militares" value={nome} onChange={(e) => onNome(e.target.value)} placeholder="Posto/graduação e nome. Ex: 3º Sgt. Almeida" /></label>
+          <datalist id="praia-militares">{militares.map((m) => <option key={m.nome} value={m.nome} />)}</datalist>
+          <div className="serv-datas serv-datas-os">
+            <label>Matrícula<input value={mat} onChange={(e) => setMat(e.target.value)} placeholder="Ex: 524172" /></label>
+            <label>Serviço do dia<input value={data} onChange={(e) => setData(maskDataBR(e.target.value))} placeholder="dd/mm/aaaa" inputMode="numeric" maxLength={10} /></label>
+          </div>
+          <div className="muted-sm">Depois de abrir, ative cada posto e embarcação que vai funcionar hoje.</div>
+        </div>
+        <div className="modal-foot">
+          <button className="btn-secondary" onClick={onClose}>Cancelar</button>
+          <button className="btn-primary" disabled={!ok} onClick={() => onSave(data, nome.trim(), mat.trim())}>Abrir serviço</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Cadastro de um posto / embarcação: nome, foto e materiais do checklist.
+function PraiaGrupoModal({ initial, tipoNovo, onClose, onSave, onRemove }) {
+  const novo = !initial;
+  const [g, setG] = useState(() => (initial ? JSON.parse(JSON.stringify(initial)) : { id: uid(), nome: "", tipo: tipoNovo || "posto", itens: praiaItensPadrao(tipoNovo || "posto") }));
+  const fotoAtual = usePraiaFoto(initial);
+  const [foto, setFoto] = useState(undefined); // undefined = não mudou; null = remover
+  const mostrada = foto === undefined ? fotoAtual : foto;
+  const upIt = (id, k, v) => setG((x) => ({ ...x, itens: x.itens.map((y) => (y.id === id ? { ...y, [k]: v } : y)) }));
+  const mover = (id, d) => setG((x) => { const i = x.itens.findIndex((y) => y.id === id), j = i + d; if (j < 0 || j >= x.itens.length) return x; const c = [...x.itens]; [c[i], c[j]] = [c[j], c[i]]; return { ...x, itens: c }; });
+  const escolherFoto = async (file) => { try { setFoto(await fileToCompressedDataUrl(file, 900, 0.7)); } catch (e) { alert("Não foi possível processar essa imagem."); } };
+  const ok = g.nome.trim() && g.itens.some((it) => it.nome.trim());
+  const nomeTipo = PRAIA_TIPO_NOME[g.tipo] || "posto";
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal praia-modelo-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3>{novo ? `Adicionar ${nomeTipo}` : `Editar ${nomeTipo}`}</h3><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
+        <div className="modal-body">
+          <div className="praia-cad-topo">
+            <label className="praia-cad-foto" style={mostrada ? { backgroundImage: `url(${mostrada})` } : {}} title="Escolher foto">
+              {!mostrada && <><Camera size={22} /><span>Foto</span></>}
+              <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => { if (e.target.files[0]) escolherFoto(e.target.files[0]); e.target.value = ""; }} />
+            </label>
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8 }}>
+              <label>Nome<input value={g.nome} onChange={(e) => setG((x) => ({ ...x, nome: e.target.value }))} placeholder={g.tipo === "embarcacao" ? "Ex: MSA 09" : "Ex: Posto Cabo Branco"} /></label>
+              {mostrada && <button type="button" className="link-btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setFoto(null)}>Remover foto</button>}
+            </div>
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>Materiais do checklist</div>
+          <div className="muted-sm" style={{ marginTop: -6 }}>Quantidade em branco = preencher no dia (ex.: rescues, cadeiras). Marque "nº" nos rádios.</div>
+          {g.itens.map((it) => (
+            <div key={it.id} className="praia-modelo-item">
+              <input value={it.nome} onChange={(e) => upIt(it.id, "nome", e.target.value)} placeholder="Material" />
+              <input className="praia-qtd" value={it.q == null ? "" : it.q} placeholder="qtd" inputMode="numeric" onChange={(e) => { const v = e.target.value.replace(/\D/g, ""); upIt(it.id, "q", v === "" ? null : Number(v)); }} />
+              <label className="praia-modelo-chk" title="Tem número (rádio)"><input type="checkbox" checked={!!it.n} onChange={(e) => upIt(it.id, "n", e.target.checked)} /> nº</label>
+              <button type="button" className="icon-btn" title="Subir" onClick={() => mover(it.id, -1)}>↑</button>
+              <button type="button" className="icon-btn icon-danger" title="Remover material" onClick={() => setG((x) => ({ ...x, itens: x.itens.filter((y) => y.id !== it.id) }))}><X size={12} /></button>
+            </div>
+          ))}
+          <button type="button" className="serv-atalho" style={{ alignSelf: "flex-start" }} onClick={() => setG((x) => ({ ...x, itens: [...x.itens, { id: uid(), nome: "", q: 1 }] }))}>+ material</button>
+          {!novo && <div className="muted-sm">As mudanças nos materiais valem a partir da próxima ativação. Se o {nomeTipo} já está ativo hoje, o checklist de hoje não muda.</div>}
+        </div>
+        <div className="modal-foot">
+          {!novo && onRemove && <button className="btn-ghost" style={{ marginRight: "auto" }} onClick={() => onRemove(initial)}><Trash2 size={13} /> Remover {nomeTipo}</button>}
+          <button className="btn-secondary" onClick={onClose}>Cancelar</button>
+          <button className="btn-primary" disabled={!ok} onClick={() => onSave({ ...g, nome: g.nome.trim(), itens: g.itens.filter((it) => it.nome.trim()).map((it) => ({ ...it, nome: it.nome.trim() })) }, foto)}>Salvar</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PraiaAlteracaoModal({ servico, grupoInicial, responsavelPadrao, initial, onClose, onSave }) {
+  const grupos = servico ? servico.grupos : [];
+  const [form, setForm] = useState(initial ? { ...initial } : { tipo: "falta", grupo: grupoInicial || "", item: "", texto: "", providencia: "", registradoPor: responsavelPadrao || "" });
+  const g = grupos.find((x) => praiaNomeGrupo(x) === form.grupo);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const ok = form.texto.trim() && form.registradoPor.trim();
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3>{initial ? "Editar alteração" : "Registrar alteração"}</h3><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
+        <div className="modal-body">
+          <label>Tipo<select value={form.tipo} onChange={set("tipo")}>{PRAIA_TIPOS_ALT.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}</select></label>
+          <div className="serv-datas serv-datas-os">
+            <label>Posto / embarcação<input list="praia-alt-grupos" value={form.grupo} onChange={(e) => setForm((f) => ({ ...f, grupo: e.target.value, item: "" }))} placeholder="Opcional" /></label>
+            <label>Material<input list="praia-alt-itens" value={form.item} onChange={set("item")} placeholder="Opcional" /></label>
+          </div>
+          <datalist id="praia-alt-grupos">{grupos.map((x) => <option key={x.id} value={praiaNomeGrupo(x)} />)}</datalist>
+          <datalist id="praia-alt-itens">{g && g.itens.map((it) => <option key={it.id} value={it.nome + (it.numero ? ` nº ${it.numero}` : "")} />)}</datalist>
+          <label>O que aconteceu<textarea rows={3} value={form.texto} onChange={set("texto")} placeholder="Ex: Rádio voltou sem uma das baterias; guarda-sol rasgado…" /></label>
+          <label>O que precisa ser feito (opcional)<input value={form.providencia} onChange={set("providencia")} placeholder="Ex: Solicitar bateria nova ao B/4" /></label>
+          <label>Registrado por<input value={form.registradoPor} onChange={set("registradoPor")} /></label>
+          <div className="muted-sm">A alteração fica nas Pendências até alguém marcar como resolvida, assim o militar do próximo serviço já vê.</div>
+        </div>
+        <div className="modal-foot">
+          <button className="btn-secondary" onClick={onClose}>Cancelar</button>
+          <button className="btn-primary" disabled={!ok} onClick={() => onSave({ ...form, texto: form.texto.trim(), providencia: form.providencia.trim(), registradoPor: form.registradoPor.trim() })}>Salvar</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PraiaResolverModal({ alt, responsavelPadrao, onClose, onSave }) {
+  const [por, setPor] = useState(responsavelPadrao || "");
+  const [solucao, setSolucao] = useState("");
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3>Resolver pendência</h3><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
+        <div className="modal-body">
+          <div className="muted-sm"><b>{[alt.grupo, alt.item].filter(Boolean).join(" · ")}</b> {alt.texto}</div>
+          <label>Como foi resolvido (opcional)<input value={solucao} onChange={(e) => setSolucao(e.target.value)} placeholder="Ex: Material devolvido pelo GV no dia seguinte" /></label>
+          <label>Resolvido por<input value={por} onChange={(e) => setPor(e.target.value)} /></label>
+        </div>
+        <div className="modal-foot">
+          <button className="btn-secondary" onClick={onClose}>Cancelar</button>
+          <button className="btn-primary" disabled={!por.trim()} onClick={() => onSave(por.trim(), solucao.trim())}><CheckCircle2 size={14} /> Marcar como resolvida</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PraiaAlteracaoItem({ a, visaoExterna, onResolver, onReabrir, onEditar, onExcluir, mostrarServico }) {
+  const t = praiaTipoAlt(a.tipo);
+  return (
+    <div className={"praia-alt" + (a.resolvido ? " resolvida" : "")} style={{ borderLeftColor: a.resolvido ? "#A6E6C2" : t.fg }}>
+      <div className="praia-alt-main">
+        <div className="checklist-item-meta" style={{ marginTop: 0 }}>
+          <span className="pill" style={{ background: t.bg, color: t.fg }}>{t.label}</span>
+          {(a.grupo || a.item) && <b className="praia-alt-local">{[a.grupo, a.item].filter(Boolean).join(" · ")}</b>}
+          {a.resolvido && <span className="checklist-tag-feita">Resolvida em {a.resolvidoEm}{a.resolvidoPor ? ` por ${a.resolvidoPor}` : ""}</span>}
+        </div>
+        <div className="praia-alt-texto">{a.texto}</div>
+        {a.providencia && <div className="praia-alt-prov"><b>Precisa:</b> {a.providencia}</div>}
+        {a.resolvido && a.solucao && <div className="praia-alt-prov" style={{ color: "#0E7A47" }}><b>Solução:</b> {a.solucao}</div>}
+        <div className="muted-sm">{mostrarServico ? `Serviço de ${a.servicoData} · ` : ""}Registrado por {a.registradoPor} em {a.criadoEm}{a.auto ? " · gerado no encerramento" : ""}</div>
+      </div>
+      {!visaoExterna && (
+        <div className="praia-alt-acoes internal-only">
+          {!a.resolvido ? <button className="btn-secondary sm" onClick={() => onResolver(a)}><CheckCircle2 size={13} /> Resolver</button> : <button className="btn-ghost" onClick={() => onReabrir(a)}>Reabrir</button>}
+          <button className="icon-btn" title="Editar" onClick={() => onEditar(a)}><Pencil size={13} /></button>
+          <button className="icon-btn icon-danger" title="Excluir" onClick={() => onExcluir(a)}><Trash2 size={13} /></button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PraiaCard({ g, ativo, fallbackFoto, nAlt, onClick }) {
+  const foto = usePraiaFoto(g, fallbackFoto);
+  let chip = <span className="serv-chip">Inativo</span>;
+  let cls = "";
+  if (ativo) {
+    const tot = ativo.itens.length, ent = ativo.itens.filter((i) => i.pago).length, dev = ativo.itens.filter((i) => i.pago && i.recebido).length;
+    if (ent > 0 && dev === ent) { chip = <span className="serv-chip serv-chip-ok">Material devolvido</span>; cls = " devolvido"; }
+    else if (ent === tot && tot > 0) { chip = <span className="serv-chip praia-chip-ativo">Ativo · tudo entregue{dev ? ` · ${dev} devolvido(s)` : ""}</span>; cls = " ativo"; }
+    else { chip = <span className="serv-chip serv-chip-aberto">Ativo · {ent}/{tot} entregues</span>; cls = " ativo"; }
+  }
+  return (
+    <button type="button" className={"vcard serv-card praia-card" + cls} onClick={onClick}>
+      <div className="vcard-media serv-card-media" style={foto ? { background: `center / cover no-repeat url(${foto})` } : {}}>
+        {!foto && praiaIconeTipo(g.tipo, 44)}
+        {ativo && <span className="praia-card-flag">ATIVO</span>}
+      </div>
+      <div className="vcard-body">
+        <div className="vcard-name">{praiaNomeGrupo(ativo || g)}</div>
+        <div className="vcard-type">{g.itens.length} materiais no checklist</div>
+        <div className="serv-chips">{chip}{nAlt > 0 && <span className="serv-chip serv-chip-venc">{nAlt} pendência{nAlt > 1 ? "s" : ""}</span>}</div>
+      </div>
+    </button>
+  );
+}
+
+function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, modelo, onSaveModelo, militares, embarcacoes, hojeStr, visaoExterna, askConfirm }) {
+  const [det, setDet] = useState(null);          // serviço carregado (o aberto ou um anterior)
+  const [carregando, setCarregando] = useState(false);
+  const [grupoSel, setGrupoSel] = useState(null);  // id do posto/embarcação aberto
+  const [abrirOpen, setAbrirOpen] = useState(false);
+  const [grupoModal, setGrupoModal] = useState(null); // { initial } | { tipoNovo }
+  const [altModal, setAltModal] = useState(null);
+  const [resolver, setResolver] = useState(null);
+  const [verResolvidas, setVerResolvidas] = useState(false);
+  const salvarTimer = React.useRef(null);
+
+  const servAberto = servicos.find((s) => s.status === "aberto");
+  const abertas = alteracoes.filter((a) => !a.resolvido).sort((a, b) => (parseBRDate(b.servicoData) || 0) - (parseBRDate(a.servicoData) || 0));
+  const resolvidas = alteracoes.filter((a) => a.resolvido).sort((a, b) => (parseBRDate(b.servicoData) || 0) - (parseBRDate(a.servicoData) || 0));
+  const anteriores = [...servicos].filter((s) => s.status !== "aberto").sort((a, b) => (parseBRDate(b.data) || 0) - (parseBRDate(a.data) || 0));
+
+  const carregar = async (id) => { setCarregando(true); const sv = await praiaLerServico(id); setDet(sv); setCarregando(false); };
+  // Carrega o serviço aberto automaticamente.
+  useEffect(() => {
+    if (servAberto && (!det || (det.status === "aberto" && det.id !== servAberto.id))) carregar(servAberto.id);
+    if (!servAberto && det && det.status === "aberto") setDet(null);
+  }, [servAberto && servAberto.id]);
+
+  const vendoAnterior = det && det.status !== "aberto";
+  const sv = det;
+  const edita = !visaoExterna && sv && sv.status === "aberto";
+  const militarLabel = sv ? `${sv.responsavel}${sv.matricula ? ` · mat. ${sv.matricula}` : ""}` : "";
+
+  const persistir = (novo, imediato) => {
+    setDet(novo);
+    onSaveServicos(servicos.map((s) => (s.id === novo.id ? { ...s, data: novo.data, responsavel: novo.responsavel, matricula: novo.matricula, status: novo.status, encerradoEm: novo.encerradoEm || "", resumo: praiaResumo(novo), ativos: novo.grupos.length } : s)));
+    clearTimeout(salvarTimer.current);
+    const gravar = () => window.storage.set("b4-praia-serv-" + novo.id, JSON.stringify(novo), true).catch(() => alert("Não foi possível salvar o serviço de praia. Verifique a internet."));
+    if (imediato) gravar(); else salvarTimer.current = setTimeout(gravar, 600);
+  };
+  const upAtivo = (gid, fn) => persistir({ ...sv, grupos: sv.grupos.map((g) => (g.id === gid ? fn(g) : g)) });
+  const upItem = (gid, iid, fn) => upAtivo(gid, (g) => ({ ...g, itens: g.itens.map((it) => (it.id === iid ? fn(it) : it)) }));
+
+  const criarServico = async (data, nome, mat) => {
+    const novo = praiaNovoServico(data, nome, mat);
+    try { await window.storage.set("b4-praia-serv-" + novo.id, JSON.stringify(novo), true); } catch (e) { alert("Não foi possível abrir o serviço. Verifique a internet."); return; }
+    onSaveServicos([{ id: novo.id, data, responsavel: nome, matricula: mat, status: "aberto", abertoEm: novo.abertoEm, resumo: praiaResumo(novo), ativos: 0 }, ...servicos]);
+    setDet(novo); setAbrirOpen(false);
+  };
+  const ativar = (g) => persistir({ ...sv, grupos: [...sv.grupos, praiaGrupoAtivado(g)] }, true);
+  const desativar = (gid) => {
+    const g = sv.grupos.find((x) => x.id === gid);
+    const temEntregue = g.itens.some((i) => i.pago);
+    askConfirm(temEntregue ? `Desativar ${praiaNomeGrupo(g)}? O checklist já marcado de hoje será apagado.` : `Desativar ${praiaNomeGrupo(g)}?`, () => persistir({ ...sv, grupos: sv.grupos.filter((x) => x.id !== gid) }, true));
+  };
+  const salvarGrupo = async (g, foto) => {
+    let fotoV = g.fotoV || 0;
+    if (foto !== undefined) {
+      fotoV = foto ? Date.now() : 0;
+      try { await window.storage.set("b4-praia-foto-" + g.id, JSON.stringify(foto || null), true); } catch (e) { alert("Não foi possível salvar a foto."); }
+      if (foto) praiaFotoCache[g.id + ":" + fotoV] = foto;
+    }
+    const g2 = { ...g, fotoV };
+    onSaveModelo(modelo.some((x) => x.id === g.id) ? modelo.map((x) => (x.id === g.id ? g2 : x)) : [...modelo, g2]);
+    setGrupoModal(null);
+  };
+  const removerGrupo = (g) => askConfirm(`Remover ${g.nome} da lista? Os serviços anteriores não mudam.`, () => {
+    onSaveModelo(modelo.filter((x) => x.id !== g.id));
+    window.storage.set("b4-praia-foto-" + g.id, "null", true).catch(() => {});
+    setGrupoModal(null); setGrupoSel(null);
+  });
+  const salvarAlteracao = (dados) => {
+    const base = altModal.initial;
+    if (base) onSaveAlteracoes(alteracoes.map((a) => (a.id === base.id ? { ...a, ...dados } : a)));
+    else onSaveAlteracoes([{ id: uid(), ...dados, servicoId: sv ? sv.id : "", servicoData: sv ? sv.data : hojeStr, criadoEm: agoraFormatado(), resolvido: false }, ...alteracoes]);
+    setAltModal(null);
+  };
+  const resolverAlt = (por, solucao) => { onSaveAlteracoes(alteracoes.map((a) => (a.id === resolver.id ? { ...a, resolvido: true, resolvidoEm: agoraFormatado(), resolvidoPor: por, solucao } : a))); setResolver(null); };
+  const reabrirAlt = (a) => onSaveAlteracoes(alteracoes.map((x) => (x.id === a.id ? { ...x, resolvido: false, resolvidoEm: "", resolvidoPor: "", solucao: "" } : x)));
+  const excluirAlt = (a) => askConfirm(`Excluir a pendência "${a.texto}"?`, () => onSaveAlteracoes(alteracoes.filter((x) => x.id !== a.id)));
+  const encerrar = () => {
+    const pend = praiaPendenciasRecebimento(sv);
+    const msg = pend.length
+      ? `Encerrar o serviço de ${sv.data}? ${pend.length} material(is) entregue(s) não voltou(aram) completo(s). Eles vão para as Pendências como "Faltando", para o próximo serviço.`
+      : `Encerrar o serviço de ${sv.data}? Todo o material entregue foi devolvido.`;
+    askConfirm(msg, () => {
+      if (pend.length) onSaveAlteracoes([...pend.map((p) => ({ id: uid(), tipo: "falta", grupo: p.grupo, item: p.item, texto: p.texto, providencia: "", registradoPor: sv.responsavel, servicoId: sv.id, servicoData: sv.data, criadoEm: agoraFormatado(), resolvido: false, auto: true })), ...alteracoes]);
+      persistir({ ...sv, status: "encerrado", encerradoEm: agoraFormatado() }, true);
+      setDet(null); setGrupoSel(null);
+    });
+  };
+  const reabrirServico = () => {
+    if (servAberto) { alert(`Já existe um serviço aberto (${servAberto.data}). Encerre ele antes de reabrir outro.`); return; }
+    askConfirm(`Reabrir o serviço de ${sv.data} para correções?`, () => persistir({ ...sv, status: "aberto", encerradoEm: "" }, true));
+  };
+  const excluirServico = () => askConfirm(`Excluir o serviço de ${sv.data}? O checklist desse dia será apagado (as pendências registradas continuam).`, () => {
+    onSaveServicos(servicos.filter((s) => s.id !== sv.id));
+    window.storage.set("b4-praia-serv-" + sv.id, "null", true).catch(() => {});
+    setDet(null); setGrupoSel(null);
+  });
+
+  const fotoEmb = (g) => {
+    if (g.tipo !== "embarcacao") return null;
+    const k = praiaNorm(g.nome).replace(/[^a-z0-9]/g, "");
+    const e = (embarcacoes || []).find((x) => praiaNorm(x.nome).replace(/[^a-z0-9]/g, "") === k);
+    return e && e.foto ? e.foto : null;
+  };
+  const listaAlts = (lista, mostrarServico) => lista.map((a) => (
+    <PraiaAlteracaoItem key={a.id} a={a} visaoExterna={visaoExterna} mostrarServico={mostrarServico}
+      onResolver={setResolver} onReabrir={reabrirAlt} onEditar={(x) => setAltModal({ initial: x })} onExcluir={excluirAlt} />
+  ));
+  const modais = (
+    <>
+      {abrirOpen && <PraiaAbrirModal militares={militares} hojeStr={hojeStr} onClose={() => setAbrirOpen(false)} onSave={criarServico} />}
+      {grupoModal && <PraiaGrupoModal initial={grupoModal.initial} tipoNovo={grupoModal.tipoNovo} onClose={() => setGrupoModal(null)} onSave={salvarGrupo} onRemove={removerGrupo} />}
+      {altModal && <PraiaAlteracaoModal servico={sv} grupoInicial={altModal.grupo} initial={altModal.initial} responsavelPadrao={sv ? sv.responsavel : ""} onClose={() => setAltModal(null)} onSave={salvarAlteracao} />}
+      {resolver && <PraiaResolverModal alt={resolver} responsavelPadrao={servAberto ? servAberto.responsavel : ""} onClose={() => setResolver(null)} onSave={resolverAlt} />}
+    </>
+  );
+
+  if (carregando) return <div className="loading">Carregando serviço…</div>;
+
+  /* ---------- tela do posto / embarcação ---------- */
+  if (grupoSel) {
+    const gm = modelo.find((x) => x.id === grupoSel);
+    const ga = sv ? sv.grupos.find((x) => x.id === grupoSel) : null;
+    const base = ga || gm;
+    if (!base) return <><button className="link-btn" onClick={() => setGrupoSel(null)}><ChevronLeft size={14} /> Voltar</button><div className="empty">Este item não existe mais.</div></>;
+    const nomeTipo = PRAIA_TIPO_NOME[base.tipo] || "posto";
+    const nomeG = praiaNomeGrupo(base);
+    const altsG = abertas.filter((a) => a.grupo === nomeG || a.grupo === base.nome);
+    const ent = ga ? ga.itens.filter((i) => i.pago).length : 0, dev = ga ? ga.itens.filter((i) => i.pago && i.recebido).length : 0;
+    return (
+      <>
+        <button className="link-btn" style={{ marginBottom: 10 }} onClick={() => setGrupoSel(null)}><ChevronLeft size={14} /> Voltar para o serviço</button>
+        <div className="serv-head">
+          <PraiaFotoGrande g={gm} fallback={gm ? fotoEmb(gm) : null} tipo={base.tipo} />
+          <div className="serv-head-info">
+            <h2 className="serv-head-nome">{nomeG}</h2>
+            <div className="muted-sm">{nomeTipo.charAt(0).toUpperCase() + nomeTipo.slice(1)}{sv ? ` · serviço de ${sv.data}` : ""}</div>
+            <div className="serv-chips">
+              {ga ? <><span className="serv-chip praia-chip-ativo">Ativo desde {ga.ativadoEm}</span><span className="serv-chip">{ent}/{ga.itens.length} entregues</span><span className="serv-chip">{dev}/{ent} devolvidos</span></> : <span className="serv-chip">Inativo</span>}
+            </div>
+          </div>
+          <div className="serv-head-acoes">
+            {!visaoExterna && gm && <button className="btn-secondary sm internal-only" onClick={() => setGrupoModal({ initial: gm })}><Pencil size={13} /> Editar {nomeTipo}</button>}
+            {edita && ga && <button className="btn-secondary sm internal-only" onClick={() => setAltModal({ grupo: nomeG })}><AlertTriangle size={13} /> Registrar alteração</button>}
+          </div>
+        </div>
+
+        {altsG.length > 0 && (
+          <div className="panel praia-pend-panel" style={{ marginBottom: 14 }}>
+            <div className="praia-pend-titulo"><AlertTriangle size={15} /> Pendências deste {nomeTipo} ({altsG.length})</div>
+            <div className="praia-alt-lista">{listaAlts(altsG, true)}</div>
+          </div>
+        )}
+
+        {!ga ? (
+          <div className="panel praia-ativar">
+            {!sv || vendoAnterior ? (
+              <div className="empty">{vendoAnterior ? "Este " + nomeTipo + " não foi ativado nesse serviço." : "Abra o serviço do dia para poder ativar este " + nomeTipo + "."}</div>
+            ) : edita ? (
+              <button className="praia-btn-ativar internal-only" onClick={() => ativar(gm)}><CheckCircle2 size={22} /> ATIVAR {nomeTipo.toUpperCase()}</button>
+            ) : <div className="empty">Inativo neste serviço.</div>}
+            <div className="praia-pend-titulo" style={{ color: "var(--ink)", marginTop: 14 }}>Checklist deste {nomeTipo}</div>
+            <div className="praia-preview">{gm.itens.map((it) => <span key={it.id} className="praia-preview-item">{it.q != null ? <b>{it.q}×</b> : null} {it.nome}</span>)}</div>
+          </div>
+        ) : (
+          <div className="panel">
+            <div className="praia-check-head">
+              <span className="praia-pend-titulo" style={{ color: "var(--ink)", margin: 0, flex: 1 }}>Checklist</span>
+              <span className="praia-col">Entregue</span>
+              <span className="praia-col">Devolvido</span>
+            </div>
+            {ga.tipo === "extra" && (
+              <label className="praia-ident">Identificação<input value={ga.ident || ""} disabled={!edita} onChange={(e) => upAtivo(ga.id, (x) => ({ ...x, ident: e.target.value }))} placeholder={/vtr/i.test(ga.nome) ? "Prefixo da VTR" : "Nº do AR"} /></label>
+            )}
+            {ga.itens.map((it) => {
+              const multi = praiaNum(it.qtd) > 1;
+              const falta = it.recebido && multi && it.qtdRecebida !== "" && praiaNum(it.qtdRecebida) < praiaNum(it.qtd);
+              return (
+                <div key={it.id} className={"praia-check-row" + (it.pago ? (it.recebido ? (falta ? " parcial" : " devolvido") : " entregue") : "")}>
+                  <div className="praia-check-info">
+                    <div className="praia-item-nome">{it.nome}</div>
+                    <div className="praia-check-campos">
+                      <span className="muted-sm">Qtd</span>
+                      <input className={"praia-qtd" + (it.pago && it.qtd === "" ? " precisa" : "")} value={it.qtd} disabled={!edita} inputMode="numeric" onFocus={(e) => e.target.select()} onChange={(e) => upItem(ga.id, it.id, (x) => ({ ...x, qtd: e.target.value.replace(/\D/g, "").slice(0, 3) }))} />
+                      {it.n && <><span className="muted-sm">Nº</span><input className="praia-num" value={it.numero} disabled={!edita} onChange={(e) => upItem(ga.id, it.id, (x) => ({ ...x, numero: e.target.value.slice(0, 12) }))} /></>}
+                      {multi && it.recebido && <span className="praia-rec-qtd">voltaram <input className="praia-qtd" value={it.qtdRecebida} disabled={!edita} inputMode="numeric" onFocus={(e) => e.target.select()} onChange={(e) => { const v = e.target.value.replace(/\D/g, "").slice(0, 3); upItem(ga.id, it.id, (x) => ({ ...x, qtdRecebida: v === "" ? "" : String(Math.min(praiaNum(v), praiaNum(x.qtd))) })); }} /> de {it.qtd}</span>}
+                    </div>
+                  </div>
+                  <label className="praia-col"><span className="checklist-check"><input type="checkbox" checked={it.pago} disabled={!edita} onChange={() => upItem(ga.id, it.id, (x) => ({ ...x, pago: !x.pago, recebido: x.pago ? false : x.recebido, qtdRecebida: x.pago ? "" : x.qtdRecebida }))} /><span className="salv-check-box"><CheckCircle2 size={14} /></span></span></label>
+                  <label className="praia-col"><span className="checklist-check"><input type="checkbox" checked={it.recebido} disabled={!edita || !it.pago} onChange={() => upItem(ga.id, it.id, (x) => ({ ...x, recebido: !x.recebido, qtdRecebida: !x.recebido && multi ? x.qtd : "" }))} /><span className="salv-check-box praia-box-dev"><CheckCircle2 size={14} /></span></span></label>
+                </div>
+              );
+            })}
+            {edita && (
+              <div className="praia-check-acoes internal-only">
+                <button className="btn-secondary sm" onClick={() => persistir({ ...sv, grupos: sv.grupos.map((g) => (g.id === ga.id ? { ...g, itens: g.itens.map((i) => ({ ...i, pago: true })) } : g)) })}>Marcar tudo entregue</button>
+                <button className="btn-secondary sm" disabled={!ent} onClick={() => persistir({ ...sv, grupos: sv.grupos.map((g) => (g.id === ga.id ? { ...g, itens: g.itens.map((i) => (i.pago ? { ...i, recebido: true, qtdRecebida: praiaNum(i.qtd) > 1 ? i.qtd : "" } : i)) } : g)) })}>Marcar tudo devolvido</button>
+                <button className="btn-ghost" style={{ marginLeft: "auto" }} onClick={() => desativar(ga.id)}>Desativar {nomeTipo}</button>
+              </div>
+            )}
+          </div>
+        )}
+        {modais}
+      </>
+    );
+  }
+
+  /* ---------- tela principal ---------- */
+  const secao = (sec) => {
+    const gs = modelo.filter((g) => g.tipo === sec.tipo);
+    const ativosAqui = sv ? sv.grupos.filter((g) => g.tipo === sec.tipo).length : 0;
+    // Grupo ativo no serviço que saiu da lista (removido): mostra mesmo assim.
+    const orfaos = sv ? sv.grupos.filter((g) => g.tipo === sec.tipo && !modelo.some((m) => m.id === g.id)).map((g) => ({ ...g, itens: g.itens.map((i) => ({ ...i, q: i.qtd })) })) : [];
+    const todos = [...gs, ...orfaos];
+    if (!todos.length && sec.tipo !== "posto" && sec.tipo !== "embarcacao") return null;
+    return (
+      <div key={sec.tipo} style={{ marginBottom: 18 }}>
+        <div className="praia-secao-head">
+          <h3>{sec.label}</h3>
+          {sv && <span className="muted-sm">{ativosAqui} ativo{ativosAqui === 1 ? "" : "s"} de {todos.length}</span>}
+        </div>
+        <div className="grid-vehicles serv-grid">
+          {todos.map((g) => {
+            const ga = sv ? sv.grupos.find((x) => x.id === g.id) : null;
+            const nAlt = abertas.filter((a) => a.grupo === praiaNomeGrupo(ga || g) || a.grupo === g.nome).length;
+            return <PraiaCard key={g.id} g={g} ativo={ga} fallbackFoto={fotoEmb(g)} nAlt={nAlt} onClick={() => setGrupoSel(g.id)} />;
+          })}
+          {!visaoExterna && (sec.tipo === "posto" || sec.tipo === "embarcacao") && (
+            <button type="button" className="praia-card-add internal-only" onClick={() => setGrupoModal({ tipoNovo: sec.tipo })}><Plus size={26} /><span>Adicionar {sec.tipo === "posto" ? "posto" : "embarcação"}</span></button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <div className="section-head"><h2>SALVAMAR — Serviço de praia</h2></div>
+
+      {vendoAnterior ? (
+        <div className="panel praia-servico-bar anterior">
+          <div>
+            <div className="praia-pend-titulo" style={{ color: "var(--ink)" }}><History size={15} /> Serviço de {sv.data} (encerrado)</div>
+            <div className="muted-sm">Responsável: <b>{militarLabel}</b> · encerrado em {sv.encerradoEm}</div>
+          </div>
+          <div className="serv-head-acoes">
+            <button className="btn-secondary sm" onClick={() => praiaImprimir(sv, alteracoes.filter((a) => a.servicoId === sv.id))}><Download size={14} /> Imprimir</button>
+            {!visaoExterna && <button className="btn-secondary sm internal-only" onClick={reabrirServico}>Reabrir</button>}
+            {!visaoExterna && <button className="btn-ghost internal-only" onClick={excluirServico}><Trash2 size={13} /> Excluir</button>}
+            <button className="btn-primary sm" onClick={() => setDet(null)}>Voltar ao serviço atual</button>
+          </div>
+        </div>
+      ) : sv ? (
+        <div className="panel praia-servico-bar">
+          <div>
+            <div className="praia-pend-titulo" style={{ color: "var(--ink)" }}><LifeBuoy size={15} /> Serviço do dia {sv.data}</div>
+            <div className="muted-sm">Responsável: <b>{militarLabel}</b> · aberto em {sv.abertoEm}</div>
+            <div className="serv-chips">
+              <span className="serv-chip praia-chip-ativo">{sv.grupos.filter((g) => g.tipo === "posto").length} posto(s) ativo(s)</span>
+              <span className="serv-chip praia-chip-ativo">{sv.grupos.filter((g) => g.tipo === "embarcacao").length} embarcação(ões) ativa(s)</span>
+              {(() => { const r = praiaResumo(sv); return r.pagos ? <span className="serv-chip">{r.recebidos}/{r.pagos} materiais devolvidos</span> : null; })()}
+            </div>
+          </div>
+          <div className="serv-head-acoes">
+            <button className="btn-secondary sm" onClick={() => praiaImprimir(sv, alteracoes.filter((a) => a.servicoId === sv.id))}><Download size={14} /> Imprimir relação</button>
+            {edita && <button className="btn-secondary sm internal-only" onClick={() => setAltModal({ grupo: "" })}><AlertTriangle size={14} /> Registrar alteração</button>}
+            {edita && <button className="btn-primary sm internal-only" onClick={encerrar}><CheckCircle2 size={14} /> Encerrar serviço</button>}
+          </div>
+        </div>
+      ) : (
+        <div className="panel praia-servico-bar fechado">
+          <div>
+            <div className="praia-pend-titulo" style={{ color: "var(--ink)" }}><LifeBuoy size={15} /> Nenhum serviço aberto</div>
+            <div className="muted-sm">Abra o serviço do dia para ativar os postos e as embarcações.</div>
+          </div>
+          {!visaoExterna && <button className="praia-btn-ativar internal-only" style={{ width: "auto" }} onClick={() => setAbrirOpen(true)}><Plus size={18} /> ABRIR SERVIÇO</button>}
+        </div>
+      )}
+
+      {abertas.length > 0 && !vendoAnterior && (
+        <div className="panel praia-pend-panel" style={{ marginBottom: 18 }}>
+          <div className="praia-pend-titulo"><AlertTriangle size={15} /> Pendências em aberto ({abertas.length})</div>
+          <div className="praia-alt-lista">{listaAlts(abertas, true)}</div>
+        </div>
+      )}
+      {vendoAnterior && alteracoes.some((a) => a.servicoId === sv.id) && (
+        <div className="panel" style={{ marginBottom: 18 }}>
+          <div className="praia-pend-titulo" style={{ color: "var(--ink)" }}>Alterações desse serviço</div>
+          <div className="praia-alt-lista">{listaAlts(alteracoes.filter((a) => a.servicoId === sv.id), false)}</div>
+        </div>
+      )}
+
+      {PRAIA_SECOES.map(secao)}
+
+      {sv && (
+        <div className="panel" style={{ marginBottom: 14 }}>
+          <div className="praia-pend-titulo" style={{ color: "var(--ink)" }}>Observações do serviço</div>
+          <textarea className="praia-obs" rows={3} disabled={!edita} value={sv.observacoes || ""} onChange={(e) => persistir({ ...sv, observacoes: e.target.value })} placeholder="Anotações gerais do serviço…" />
+        </div>
+      )}
+
+      {!vendoAnterior && (
+        <div className="panel" style={{ marginBottom: 14 }}>
+          <div className="praia-pend-titulo" style={{ color: "var(--ink)" }}><History size={15} /> Serviços anteriores</div>
+          {anteriores.length === 0 ? <div className="empty">Nenhum serviço encerrado ainda.</div> : (
+            <div className="praia-hist">
+              {anteriores.map((s) => {
+                const nAb = alteracoes.filter((a) => a.servicoId === s.id && !a.resolvido).length;
+                return (
+                  <button key={s.id} type="button" className="praia-hist-row" onClick={() => carregar(s.id)}>
+                    <b>{s.data}</b>
+                    <span className="muted-sm">{s.responsavel}</span>
+                    {s.ativos != null && <span className="muted-sm">{s.ativos} ativo(s)</span>}
+                    {s.resumo && s.resumo.pagos > 0 && <span className="muted-sm">{s.resumo.recebidos}/{s.resumo.pagos} devolvidos</span>}
+                    {nAb > 0 && <span className="pill" style={{ background: "#FFE2E6", color: "#E01E3C" }}>{nAb} pendência(s)</span>}
+                    <ChevronRight size={15} style={{ marginLeft: "auto", color: "var(--muted)" }} />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {resolvidas.length > 0 && <button type="button" className="link-btn" style={{ marginTop: 10 }} onClick={() => setVerResolvidas(!verResolvidas)}>{verResolvidas ? "Ocultar" : "Ver"} pendências já resolvidas ({resolvidas.length})</button>}
+          {verResolvidas && <div className="praia-alt-lista" style={{ marginTop: 10 }}>{listaAlts(resolvidas, true)}</div>}
+        </div>
+      )}
+      {modais}
+    </>
+  );
+}
+
+function PraiaFotoGrande({ g, fallback, tipo }) {
+  const foto = usePraiaFoto(g, fallback);
+  return <div className="serv-head-foto praia-foto-grande" style={foto ? { background: `center / cover no-repeat url(${foto})` } : {}}>{!foto && praiaIconeTipo(tipo, 32)}</div>;
+}
+
 function SalvamarTransferModal({ embarcacoes, viaturas, onClose, onConfirm }) {
   const [selE, setSelE] = useState([]);
   const [selV, setSelV] = useState([]);
@@ -3396,6 +4072,10 @@ function App() {
   const [checklistTemplates, saveChecklistTemplates, readyChecklistTemplates] = useShared("b4-checklist-templates", SEED_CHECKLIST_TEMPLATES);
   const [checklistItens, saveChecklistItens, readyChecklistItens] = useShared("b4-checklist-itens", SEED_CHECKLIST_ITENS);
   const [salvamarRegistros, saveSalvamarRegistros, readySalvamarRegistros] = useShared("b4-salvamar-registros", []);
+  const [praiaServicos, savePraiaServicos, readyPraiaServicos] = useShared("b4-praia-servicos", []);
+  const [praiaAlteracoes, savePraiaAlteracoes, readyPraiaAlteracoes] = useShared("b4-praia-alteracoes", []);
+  const [praiaModelo, savePraiaModelo, readyPraiaModelo] = useShared("b4-praia-modelo", SEED_PRAIA_MODELO);
+  const [salvamarModo, setSalvamarModo] = useState("praia");
   const [salvamarLembretes, saveSalvamarLembretes, readySalvamarLembretes] = useShared("b4-salvamar-lembretes", {});
   const [salvamarLembretesFeitos, saveSalvamarLembretesFeitos, readySalvamarLembretesFeitos] = useShared("b4-salvamar-lembretes-feitos", {});
 
@@ -3573,11 +4253,13 @@ function App() {
   };
 
   /* ---- backup e restauração ---- */
-  const handleBackup = () => {
+  const handleBackup = async () => {
+    const praiaDetalhes = {};
+    for (const sv of praiaServicos) { const d = await praiaLerServico(sv.id); if (d) praiaDetalhes[sv.id] = d; }
     const payload = {
       geradoEm: new Date().toISOString(),
       painel: "Controle de Viaturas — B/4 — 1º BBM",
-      dados: { viaturas, embarcacoes, problemas, escalas, org, chavesLog, chavesVeiculos, manutencoes, cautelasEquip, alertasDispensados, demandas, orcamentos, expediente, salvamarRegistros, salvamarLembretes },
+      dados: { viaturas, embarcacoes, problemas, escalas, org, chavesLog, chavesVeiculos, manutencoes, cautelasEquip, alertasDispensados, demandas, orcamentos, expediente, salvamarRegistros, salvamarLembretes, praiaServicos, praiaAlteracoes, praiaModelo, praiaDetalhes },
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -3616,6 +4298,10 @@ function App() {
         if (d.salvamarRegistros) saveSalvamarRegistros(d.salvamarRegistros);
         if (d.salvamarLembretes) saveSalvamarLembretes(d.salvamarLembretes);
         if (d.expediente) saveExpediente(d.expediente);
+        if (d.praiaServicos) savePraiaServicos(d.praiaServicos);
+        if (d.praiaAlteracoes) savePraiaAlteracoes(d.praiaAlteracoes);
+        if (d.praiaModelo) savePraiaModelo(d.praiaModelo);
+        if (d.praiaDetalhes) Object.keys(d.praiaDetalhes).forEach((id) => window.storage.set("b4-praia-serv-" + id, JSON.stringify(d.praiaDetalhes[id]), true).catch(() => {}));
         alert("Backup restaurado com sucesso!");
       });
     };
@@ -4074,6 +4760,23 @@ function App() {
             )}
 
             {tab === "salvamar" && (
+              (readyPraiaServicos && readyPraiaAlteracoes && readyPraiaModelo) ? (
+                <PraiaPanel
+                  servicos={praiaServicos}
+                  onSaveServicos={savePraiaServicos}
+                  alteracoes={praiaAlteracoes}
+                  onSaveAlteracoes={savePraiaAlteracoes}
+                  modelo={praiaModelo}
+                  onSaveModelo={savePraiaModelo}
+                  militares={[...(equipe || []).filter((m) => m.nome).map((m) => ({ nome: [m.posto, m.nome].filter(Boolean).join(" "), matricula: m.matricula || "" })), ...MILITARES.map((m) => ({ nome: m.nome, matricula: m.matricula }))].filter((m, i, arr) => arr.findIndex((x) => x.nome === m.nome) === i)}
+                  embarcacoes={embarcacoes}
+                  hojeStr={hojeStr}
+                  visaoExterna={visaoExterna}
+                  askConfirm={askConfirm}
+                />
+              ) : <div className="loading">Carregando serviço de praia…</div>
+            )}
+            {false && tab === "salvamar" && (
               (readySalvamarRegistros && readySalvamarLembretes && readySalvamarLembretesFeitos) ? (
                 <SalvamarPanel
                   viaturas={viaturas}
@@ -5115,6 +5818,102 @@ const CSS = `
 .serv-chip-ok{background:#DDF4E7;color:#1E7A4A;}
 .serv-chip-venc{background:#FFE2E6;color:#E01E3C;}
 .serv-chip-aberto{background:#FFEDD5;color:#B45309;}
+.praia-head-icon{width:84px;height:84px;border-radius:12px;background:#E3ECFF;color:#1D4ED8;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.praia-pend-panel{border-left:4px solid #E01E3C;background:linear-gradient(135deg,#FFF1F3 0%,#FFFFFF 60%);}
+.praia-pend-panel.vazio{border-left-color:#0E9F5B;background:linear-gradient(135deg,#E8FAF0 0%,#FFFFFF 60%);}
+.praia-pend-titulo{display:flex;align-items:center;gap:7px;font-weight:800;font-size:14px;color:#B4142E;margin-bottom:8px;}
+.praia-pend-panel.vazio .praia-pend-titulo{color:#0E7A47;}
+.praia-alt-lista{display:flex;flex-direction:column;gap:8px;}
+.praia-alt{display:flex;gap:10px;align-items:flex-start;background:#fff;border:1px solid var(--border);border-left:4px solid #E01E3C;border-radius:10px;padding:10px 12px;}
+.praia-alt.resolvida{opacity:.8;background:#F6FBF8;}
+.praia-alt-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;}
+.praia-alt-local{font-size:12.5px;}
+.praia-alt-texto{font-size:13.5px;white-space:pre-wrap;}
+.praia-alt-prov{font-size:12.5px;color:#1D4ED8;}
+.praia-alt-acoes{display:flex;gap:6px;align-items:center;flex-shrink:0;}
+.praia-hoje{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-left:4px solid #2563EB;}
+.praia-hist{display:flex;flex-direction:column;}
+.praia-hist-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:none;border:0;border-bottom:1px solid #E8EDF7;padding:10px 4px;cursor:pointer;font:inherit;color:inherit;text-align:left;}
+.praia-hist-row:hover{background:#F4F7FD;}
+.praia-totais{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:6px;margin-bottom:14px;}
+.praia-total{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 4px;text-align:center;}
+.praia-total.falta{border-color:#FFC6CE;background:#FFF1F3;}
+.praia-total.falta .praia-total-num{color:#E01E3C;}
+.praia-total-num{font-size:18px;font-weight:800;color:var(--ink);}
+.praia-total-lbl{font-size:10.5px;color:var(--muted);font-weight:700;line-height:1.2;}
+.praia-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px;align-items:start;}
+.praia-grupo{background:var(--panel);border:1px solid var(--border);border-left:4px solid #F0BE3C;border-radius:12px;overflow:hidden;}
+.praia-grupo.completo{border-left-color:#0E9F5B;}
+.praia-grupo-head{width:100%;display:flex;align-items:center;gap:8px;background:none;border:0;padding:10px 12px;cursor:pointer;font:inherit;color:inherit;text-align:left;}
+.praia-grupo-nome{flex:1;font-weight:800;font-size:13.5px;}
+.praia-grupo-prog{font-size:11.5px;font-weight:800;background:#EEF1F8;color:#4A5578;padding:3px 9px;border-radius:12px;}
+.praia-grupo.completo .praia-grupo-prog{background:#DAF6E7;color:#0E9F5B;}
+.praia-grupo-corpo{padding:0 10px 10px;display:flex;flex-direction:column;gap:4px;border-top:1px dashed var(--border);padding-top:8px;}
+.praia-item{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:8px;}
+.praia-item.ok{background:#EAFAF1;}
+.praia-item.parcial{background:#FFF1F3;}
+.praia-item.nao-pago{opacity:.55;justify-content:space-between;}
+.praia-item-nome{flex:1;font-size:13px;min-width:0;}
+.praia-qtd.precisa{border-color:#E01E3C;background:#FFF1F3;}
+.praia-qtd{width:46px;font-size:12.5px;padding:5px 6px;border:1px solid var(--border);border-radius:6px;text-align:center;font-family:inherit;}
+.praia-num{width:70px;font-size:12.5px;padding:5px 6px;border:1px solid var(--border);border-radius:6px;font-family:inherit;}
+.praia-num-vazio{width:70px;}
+.praia-rec-qtd{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;white-space:nowrap;}
+.praia-ident{font-size:11.5px;font-weight:700;color:var(--muted);display:flex;flex-direction:column;gap:3px;margin-bottom:4px;}
+.praia-ident input{font-size:13px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-family:inherit;}
+.praia-add-alt{margin-top:4px;align-self:flex-start;color:#B4142E !important;}
+.praia-obs{width:100%;box-sizing:border-box;font-size:13px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;resize:vertical;}
+.praia-modelo-modal{max-width:620px;}
+.praia-modelo-grupo{border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px;display:flex;flex-direction:column;gap:4px;}
+.praia-modelo-grupo-head{display:flex;gap:4px;align-items:center;}
+.praia-modelo-grupo-head input{flex:1;font-weight:700;}
+.praia-modelo-item{display:flex;gap:6px;align-items:center;}
+.praia-modelo-item input:first-child{flex:1;}
+.praia-modelo-chk{flex-direction:row !important;align-items:center;gap:3px !important;font-size:11.5px !important;}
+.praia-modelo-chk input{width:auto;}
+.praia-modelo-novo{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
+.praia-modelo-novo input{flex:1;min-width:160px;}
+.praia-servico-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-left:4px solid #2563EB;margin-bottom:18px;background:linear-gradient(135deg,#EEF3FF 0%,#FFFFFF 60%);}
+.praia-servico-bar.fechado{border-left-color:#9AA6BF;background:var(--panel);}
+.praia-servico-bar.anterior{border-left-color:#5B6585;background:#F4F6FB;}
+.praia-chip-ativo{background:#E3ECFF;color:#1D4ED8;}
+.praia-secao-head{display:flex;align-items:baseline;gap:12px;margin-bottom:10px;}
+.praia-secao-head h3{margin:0;font-size:16px;}
+.praia-card .vcard-media{position:relative;}
+.praia-card.ativo{box-shadow:0 0 0 2px #2563EB;}
+.praia-card.devolvido{box-shadow:0 0 0 2px #0E9F5B;}
+.praia-card:not(.ativo):not(.devolvido) .vcard-media{filter:grayscale(.55);opacity:.85;}
+.praia-card-flag{position:absolute;top:8px;left:8px;background:#2563EB;color:#fff;font-size:10.5px;font-weight:800;letter-spacing:.06em;padding:3px 8px;border-radius:12px;}
+.praia-card.devolvido .praia-card-flag{background:#0E9F5B;}
+.praia-card-add{border:2px dashed #B3BBD6;background:transparent;border-radius:16px;min-height:230px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#596385;font:inherit;font-weight:700;cursor:pointer;}
+.praia-card-add:hover{border-color:#2563EB;color:#2563EB;background:#F4F7FD;}
+.praia-btn-ativar{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:16px 22px;border:0;border-radius:12px;background:linear-gradient(100deg,#0E9F5B,#12B76A);color:#fff;font:inherit;font-size:16px;font-weight:800;letter-spacing:.04em;cursor:pointer;box-shadow:0 10px 22px -10px rgba(14,159,91,.8);}
+.praia-btn-ativar:hover{filter:brightness(1.05);}
+.praia-preview{display:flex;flex-wrap:wrap;gap:6px;}
+.praia-preview-item{background:#EEF1F8;border-radius:16px;padding:4px 10px;font-size:12.5px;}
+.praia-foto-grande{width:110px;height:110px;}
+.praia-check-head{display:flex;align-items:center;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--border);margin-bottom:6px;}
+.praia-col{width:76px;display:flex;justify-content:center;font-size:11px;font-weight:800;color:var(--muted);text-transform:uppercase;flex-shrink:0;}
+.praia-check-row{display:flex;align-items:center;gap:8px;padding:6px 6px;border-radius:10px;border-bottom:1px solid #EEF1F8;}
+.praia-check-row.entregue{background:#EEF3FF;}
+.praia-check-row.devolvido{background:#EAFAF1;}
+.praia-check-row.parcial{background:#FFF1F3;}
+.praia-check-info{flex:1;min-width:0;display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+.praia-check-info .praia-item-nome{flex:1;min-width:140px;}
+.praia-card-add{min-height:120px !important;height:100%;}
+.praia-check-info .praia-item-nome{font-weight:700;font-size:14px;}
+.praia-check-campos{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.praia-check-row .checklist-check input:checked + .praia-box-dev{background:#0E9F5B;border-color:#0E9F5B;}
+.praia-check-row .checklist-check input:checked + .salv-check-box:not(.praia-box-dev){background:#2563EB;border-color:#2563EB;}
+.praia-check-row .checklist-check input:disabled + .salv-check-box{opacity:.45;}
+.praia-check-acoes{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);}
+.praia-cad-topo{display:flex;gap:12px;align-items:flex-start;}
+.praia-cad-foto{width:120px;height:96px;border-radius:12px;border:2px dashed #B3BBD6;background:#F4F6FB center/cover no-repeat;display:flex !important;flex-direction:column !important;align-items:center;justify-content:center;gap:4px;color:#596385;cursor:pointer;flex-shrink:0;}
+@media (max-width:520px){.praia-col{width:56px;font-size:9.5px;}.praia-foto-grande{width:72px;height:72px;}}
+
+@media (max-width:900px){.praia-totais{grid-template-columns:repeat(5,minmax(0,1fr));}}
+@media (max-width:520px){.praia-totais{grid-template-columns:repeat(3,minmax(0,1fr));}.praia-grid{grid-template-columns:1fr;}.praia-head-icon{display:none;}.praia-alt{flex-direction:column;}}
+
 .serv-chip-btn{border:0;cursor:pointer;font:inherit;font-size:11px;font-weight:700;}
 .serv-chip-btn:hover{filter:brightness(.95);box-shadow:0 0 0 1px rgba(0,0,0,.12) inset;}
 .serv-situacao{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
