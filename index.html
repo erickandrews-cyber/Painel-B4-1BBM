@@ -602,7 +602,6 @@ function Sidebar({ tab, setTab, org, onLogoChange, visaoExterna, open, onClose, 
           {item("servicos", "Serviços", ShieldCheck)}
           {item("cautelas", "Cautelas", ClipboardList)}
           {item("escalas", "Escalas", CalendarDays)}
-          {item("checklist", "Checklist do Dia", ListChecks)}
         </nav>
 
         {!visaoExterna && (
@@ -3400,7 +3399,7 @@ function App() {
   const [salvamarLembretes, saveSalvamarLembretes, readySalvamarLembretes] = useShared("b4-salvamar-lembretes", {});
   const [salvamarLembretesFeitos, saveSalvamarLembretesFeitos, readySalvamarLembretesFeitos] = useShared("b4-salvamar-lembretes-feitos", {});
 
-  const VALID_TABS = ["equipe", "geral", "viaturas", "embarcacoes", "chaves", "manutencao", "cautelas", "demandas", "orcamentos", "escalas", "checklist", "servicos", "salvamar"];
+  const VALID_TABS = ["equipe", "geral", "viaturas", "embarcacoes", "chaves", "manutencao", "cautelas", "demandas", "orcamentos", "escalas", "servicos", "salvamar"];
   const initialTab = (() => {
     const h = (typeof window !== "undefined" ? window.location.hash : "").replace("#", "");
     return VALID_TABS.includes(h) && h !== "geral" ? h : "equipe";
@@ -3483,6 +3482,8 @@ function App() {
   const [cautelaBusca, setCautelaBusca] = useState("");
 
   useEffect(() => {
+    // Checklist do Dia retirado do painel: não gera mais tarefas (dados antigos ficam guardados).
+    if (true) return;
     if (!readyChecklistTemplates || !readyChecklistItens || !readyExpediente) return;
     const t = new Date();
     const hojeStrGer = `${String(t.getDate()).padStart(2, "0")}/${String(t.getMonth() + 1).padStart(2, "0")}/${t.getFullYear()}`;
@@ -4563,7 +4564,7 @@ function App() {
               </>
             )}
 
-            {tab === "checklist" && (
+            {false && tab === "checklist" && (
               <>
                 <h2 className="page-title">Checklist do Dia</h2>
                 <div className="muted-sm" style={{ marginBottom: 14 }}>Quem faz o quê, todo dia — marque o que foi feito e justifique o que ficou pendente · {hojeStr}</div>
