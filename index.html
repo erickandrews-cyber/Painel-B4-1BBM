@@ -2893,7 +2893,7 @@ function praiaImprimir(sv, alteracoes) {
     if (!gs.length && !sv.grupos.length) return "";
     if (!gs.length) return "";
     return `<h3>${esc(sec.label)}</h3><div class="grade">` + gs.map((g) => `<table><tr><th colspan="5">${esc(g.nome)}${g.ident ? " — " + esc(g.ident) : ""}</th></tr><tr class="sub"><td>Material</td><td>Qtd</td><td>Nº</td><td>Entr.</td><td>Dev.</td></tr>` +
-      g.itens.map((it) => `<tr><td>${esc(it.nome)}</td><td>${esc(it.qtd)}</td><td>${esc(it.numero)}</td><td class="c">${it.pago ? "✔" : ""}</td><td class="c">${it.pago && it.recebido ? (it.qtdRecebida !== "" && praiaNum(it.qtd) > 1 ? esc(it.qtdRecebida) : "✔") : ""}</td></tr>`).join("") + "</table>").join("") + "</div>";
+      g.itens.map((it) => `<tr><td>${esc(it.nome)}</td><td>${esc(it.qtd)}</td><td>${esc(it.numero)}</td><td class="c">${it.pago ? "✔" : ""}</td><td class="c">${it.pago && it.recebido ? (it.qtdRecebida !== "" && praiaNum(it.qtd) > 1 ? esc(it.qtdRecebida) : "✔") : ""}</td></tr>`).join("") + (g.obs ? `<tr><td colspan="5"><b>Obs.:</b> ${esc(g.obs)}</td></tr>` : "") + "</table>").join("") + "</div>";
   }).join("");
   const alts = alteracoes.map((a) => `<tr><td>${esc(praiaTipoAlt(a.tipo).label)}</td><td>${esc([a.grupo, a.item].filter(Boolean).join(" · ") || "—")}</td><td>${esc(a.texto)}${a.providencia ? "<br><i>Providência: " + esc(a.providencia) + "</i>" : ""}</td><td>${a.resolvido ? "Resolvida em " + esc(a.resolvidoEm) : "Em aberto"}</td></tr>`).join("");
   const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>praia-${esc(sv.data.replace(/\//g, "-"))}</title><style>
@@ -3102,7 +3102,7 @@ function PraiaAlteracaoItem({ a, visaoExterna, onResolver, onReabrir, onEditar, 
   );
 }
 
-function PraiaCard({ g, ativo, fallbackFoto, nAlt, onClick, edita, onIdent, onRadio }) {
+function PraiaCard({ g, ativo, desativado, fallbackFoto, nAlt, onClick, edita, onIdent, onRadio }) {
   const foto = usePraiaFoto(g, fallbackFoto);
   let chip = <span className="serv-chip">Inativo</span>;
   let cls = "";
@@ -3111,6 +3111,10 @@ function PraiaCard({ g, ativo, fallbackFoto, nAlt, onClick, edita, onIdent, onRa
     if (ent > 0 && dev === ent) { chip = <span className="serv-chip serv-chip-ok">Material devolvido</span>; cls = " devolvido"; }
     else if (ent === tot && tot > 0) { chip = <span className="serv-chip praia-chip-ativo">Ativo · tudo entregue{dev ? ` · ${dev} devolvido(s)` : ""}</span>; cls = " ativo"; }
     else { chip = <span className="serv-chip serv-chip-aberto">Ativo · {ent}/{tot} entregues</span>; cls = " ativo"; }
+  }
+  if (!ativo && desativado) {
+    const ent = desativado.itens.filter((i) => i.pago).length, dev = desativado.itens.filter((i) => i.pago && i.recebido).length;
+    chip = <span className={"serv-chip " + (dev === ent ? "serv-chip-ok" : "serv-chip-venc")}>Desativado · {dev}/{ent} devolvidos</span>;
   }
   const radios = ativo ? ativo.itens.filter(praiaTemNumero) : [];
   const temIdent = ativo && (ativo.tipo === "coordenacao" || ativo.tipo === "extra");
@@ -3138,7 +3142,73 @@ function PraiaCard({ g, ativo, fallbackFoto, nAlt, onClick, edita, onIdent, onRa
             ))}
           </div>
         )}
-        <div className="serv-chips">{chip}{nAlt > 0 && <span className="serv-chip serv-chip-venc">{nAlt} pendência{nAlt > 1 ? "s" : ""}</span>}</div>
+        <div className="serv-chips">{chip}{(ativo || desativado) && (ativo || desativado).obs ? <span className="serv-chip" title={(ativo || desativado).obs}>Com observação</span> : null}{nAlt > 0 && <span className="serv-chip serv-chip-venc">{nAlt} pendência{nAlt > 1 ? "s" : ""}</span>}</div>
+      </div>
+    </div>
+  );
+}
+
+function PraiaEncerrarModal({ sv, alteracoes, onClose, onIrPara, onFinalizar }) {
+  const pend = praiaPendenciasRecebimento(sv);
+  const semQtd = [];
+  sv.grupos.forEach((g) => g.itens.forEach((it) => { if (it.pago && it.qtd === "") semQtd.push({ grupo: praiaNomeGrupo(g), gid: g.id, item: it.nome }); }));
+  const ativos = sv.grupos.filter((g) => !g.desativadoEm);
+  const altsAbertas = alteracoes.filter((a) => a.servicoId === sv.id && !a.resolvido);
+  const porGrupo = {};
+  pend.forEach((p) => { (porGrupo[p.grupo] = porGrupo[p.grupo] || []).push(p); });
+  const gidDe = (nome) => (sv.grupos.find((g) => praiaNomeGrupo(g) === nome) || {}).id;
+  const limpo = !pend.length && !semQtd.length && !ativos.length;
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal praia-encerrar-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3>Encerrar serviço de {sv.data}</h3><button className="icon-btn" onClick={onClose}><X size={16} /></button></div>
+        <div className="modal-body">
+          {limpo ? (
+            <div className="praia-enc-ok"><CheckCircle2 size={20} /> Tudo certo: todo o material entregue foi devolvido e não há postos ativos.</div>
+          ) : <div className="muted-sm">Confira o que falta antes de encerrar. Clique em um posto para ir até ele e resolver.</div>}
+
+          {pend.length > 0 && (
+            <div className="praia-enc-bloco falta">
+              <div className="praia-enc-titulo"><AlertTriangle size={15} /> Materiais não devolvidos ({pend.length})</div>
+              {Object.keys(porGrupo).map((gn) => (
+                <div key={gn} className="praia-enc-grupo">
+                  <button type="button" className="link-btn" onClick={() => onIrPara(gidDe(gn))}>{gn} ›</button>
+                  <ul>{porGrupo[gn].map((p, i) => <li key={i}>{p.texto.replace(/^Não voltou: /, "").replace(/\.$/, "")}</li>)}</ul>
+                </div>
+              ))}
+              <div className="muted-sm">Se finalizar assim, esses materiais vão para as Pendências como "Faltando".</div>
+            </div>
+          )}
+
+          {semQtd.length > 0 && (
+            <div className="praia-enc-bloco aviso">
+              <div className="praia-enc-titulo">Entregues sem quantidade informada ({semQtd.length})</div>
+              <ul>{semQtd.map((x, i) => <li key={i}><button type="button" className="link-btn" onClick={() => onIrPara(x.gid)}>{x.grupo}</button>: {x.item}</li>)}</ul>
+            </div>
+          )}
+
+          {ativos.length > 0 && (
+            <div className="praia-enc-bloco ativo">
+              <div className="praia-enc-titulo">Ainda ativos ({ativos.length})</div>
+              <div className="praia-enc-chips">{ativos.map((g) => <button key={g.id} type="button" className="serv-chip praia-chip-ativo serv-chip-btn" onClick={() => onIrPara(g.id)}>{praiaNomeGrupo(g)}</button>)}</div>
+              <div className="muted-sm">Ao finalizar, eles são desativados automaticamente.</div>
+            </div>
+          )}
+
+          {altsAbertas.length > 0 && (
+            <div className="praia-enc-bloco">
+              <div className="praia-enc-titulo">Alterações registradas neste serviço e ainda em aberto ({altsAbertas.length})</div>
+              <ul>{altsAbertas.map((a) => <li key={a.id}>{[a.grupo, a.item].filter(Boolean).join(" · ")}{a.grupo || a.item ? ": " : ""}{a.texto}</li>)}</ul>
+              <div className="muted-sm">Elas continuam nas Pendências para o próximo serviço.</div>
+            </div>
+          )}
+        </div>
+        <div className="modal-foot">
+          <button className="btn-secondary" onClick={onClose}>{limpo ? "Cancelar" : "Voltar e resolver"}</button>
+          {limpo
+            ? <button className="btn-primary" onClick={onFinalizar}><CheckCircle2 size={14} /> Encerrar serviço</button>
+            : <button className="btn-primary praia-btn-forcar" onClick={onFinalizar}>FINALIZAR MESMO ASSIM</button>}
+        </div>
       </div>
     </div>
   );
@@ -3153,6 +3223,8 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
   const [altModal, setAltModal] = useState(null);
   const [resolver, setResolver] = useState(null);
   const [verResolvidas, setVerResolvidas] = useState(false);
+  const [encerrarOpen, setEncerrarOpen] = useState(false);
+  const [novoMat, setNovoMat] = useState({ nome: "", qtd: "1", pago: false, recebido: false, cadastro: false });
   const salvarTimer = React.useRef(null);
 
   const servAberto = servicos.find((s) => s.status === "aberto");
@@ -3194,7 +3266,18 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
   const desativar = (gid) => {
     const g = sv.grupos.find((x) => x.id === gid);
     const temEntregue = g.itens.some((i) => i.pago);
-    askConfirm(temEntregue ? `Desativar ${praiaNomeGrupo(g)}? O checklist já marcado de hoje será apagado.` : `Desativar ${praiaNomeGrupo(g)}?`, () => persistir({ ...sv, grupos: sv.grupos.filter((x) => x.id !== gid) }, true));
+    if (!temEntregue) { askConfirm(`Desativar ${praiaNomeGrupo(g)}? Nenhum material foi entregue, então ele volta a ficar inativo.`, () => persistir({ ...sv, grupos: sv.grupos.filter((x) => x.id !== gid) }, true)); return; }
+    const falta = praiaPendenciasRecebimento({ grupos: [g] });
+    askConfirm(falta.length ? `${praiaNomeGrupo(g)} ainda tem ${falta.length} material(is) não devolvido(s). Desativar mesmo assim? O checklist fica guardado e o que faltar vai para as Pendências quando o serviço for encerrado.` : `Desativar ${praiaNomeGrupo(g)}? Todo o material foi devolvido.`,
+      () => persistir({ ...sv, grupos: sv.grupos.map((x) => (x.id === gid ? { ...x, desativadoEm: agoraFormatado() } : x)) }, true));
+  };
+  const reativar = (gid) => persistir({ ...sv, grupos: sv.grupos.map((x) => (x.id === gid ? { ...x, desativadoEm: "" } : x)) }, true);
+  const addMaterial = (ga, gm) => {
+    const it = { id: uid(), nome: novoMat.nome.trim(), n: /radio/.test(praiaNorm(novoMat.nome)), r: 0, b: 0, qtd: novoMat.qtd.replace(/\D/g, ""), numero: "", pago: novoMat.pago || novoMat.recebido, recebido: novoMat.recebido, qtdRecebida: "", extra: true };
+    if (novoMat.recebido && praiaNum(it.qtd) > 1) it.qtdRecebida = it.qtd;
+    upAtivo(ga.id, (x) => ({ ...x, itens: [...x.itens, it] }));
+    if (novoMat.cadastro && gm) onSaveModelo(modelo.map((m) => (m.id === gm.id ? { ...m, itens: [...m.itens, { id: it.id, nome: it.nome, q: it.qtd === "" ? null : Number(it.qtd), n: it.n }] } : m)));
+    setNovoMat({ nome: "", qtd: "1", pago: false, recebido: false, cadastro: false });
   };
   const salvarGrupo = async (g, foto) => {
     let fotoV = g.fotoV || 0;
@@ -3221,16 +3304,13 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
   const resolverAlt = (por, solucao) => { onSaveAlteracoes(alteracoes.map((a) => (a.id === resolver.id ? { ...a, resolvido: true, resolvidoEm: agoraFormatado(), resolvidoPor: por, solucao } : a))); setResolver(null); };
   const reabrirAlt = (a) => onSaveAlteracoes(alteracoes.map((x) => (x.id === a.id ? { ...x, resolvido: false, resolvidoEm: "", resolvidoPor: "", solucao: "" } : x)));
   const excluirAlt = (a) => askConfirm(`Excluir a pendência "${a.texto}"?`, () => onSaveAlteracoes(alteracoes.filter((x) => x.id !== a.id)));
-  const encerrar = () => {
+  const encerrar = () => setEncerrarOpen(true);
+  const finalizar = () => {
     const pend = praiaPendenciasRecebimento(sv);
-    const msg = pend.length
-      ? `Encerrar o serviço de ${sv.data}? ${pend.length} material(is) entregue(s) não voltou(aram) completo(s). Eles vão para as Pendências como "Faltando", para o próximo serviço.`
-      : `Encerrar o serviço de ${sv.data}? Todo o material entregue foi devolvido.`;
-    askConfirm(msg, () => {
-      if (pend.length) onSaveAlteracoes([...pend.map((p) => ({ id: uid(), tipo: "falta", grupo: p.grupo, item: p.item, texto: p.texto, providencia: "", registradoPor: sv.responsavel, servicoId: sv.id, servicoData: sv.data, criadoEm: agoraFormatado(), resolvido: false, auto: true })), ...alteracoes]);
-      persistir({ ...sv, status: "encerrado", encerradoEm: agoraFormatado() }, true);
-      setDet(null); setGrupoSel(null);
-    });
+    if (pend.length) onSaveAlteracoes([...pend.map((p) => ({ id: uid(), tipo: "falta", grupo: p.grupo, item: p.item, texto: p.texto, providencia: "", registradoPor: sv.responsavel, servicoId: sv.id, servicoData: sv.data, criadoEm: agoraFormatado(), resolvido: false, auto: true })), ...alteracoes]);
+    const agora = agoraFormatado();
+    persistir({ ...sv, status: "encerrado", encerradoEm: agora, grupos: sv.grupos.map((g) => (g.desativadoEm ? g : { ...g, desativadoEm: agora })) }, true);
+    setEncerrarOpen(false); setDet(null); setGrupoSel(null);
   };
   const reabrirServico = () => {
     if (servAberto) { alert(`Já existe um serviço aberto (${servAberto.data}). Encerre ele antes de reabrir outro.`); return; }
@@ -3257,6 +3337,7 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
       {abrirOpen && <PraiaAbrirModal militares={militares} hojeStr={hojeStr} onClose={() => setAbrirOpen(false)} onSave={criarServico} />}
       {grupoModal && <PraiaGrupoModal initial={grupoModal.initial} tipoNovo={grupoModal.tipoNovo} onClose={() => setGrupoModal(null)} onSave={salvarGrupo} onRemove={removerGrupo} />}
       {altModal && <PraiaAlteracaoModal servico={sv} grupoInicial={altModal.grupo} initial={altModal.initial} responsavelPadrao={sv ? sv.responsavel : ""} onClose={() => setAltModal(null)} onSave={salvarAlteracao} />}
+      {encerrarOpen && sv && <PraiaEncerrarModal sv={sv} alteracoes={alteracoes} onClose={() => setEncerrarOpen(false)} onIrPara={(gid) => { setEncerrarOpen(false); if (gid) setGrupoSel(gid); }} onFinalizar={finalizar} />}
       {resolver && <PraiaResolverModal alt={resolver} responsavelPadrao={servAberto ? servAberto.responsavel : ""} onClose={() => setResolver(null)} onSave={resolverAlt} />}
     </>
   );
@@ -3273,6 +3354,8 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
     const nomeG = praiaNomeGrupo(base);
     const altsG = abertas.filter((a) => a.grupo === nomeG || a.grupo === base.nome);
     const ent = ga ? ga.itens.filter((i) => i.pago).length : 0, dev = ga ? ga.itens.filter((i) => i.pago && i.recebido).length : 0;
+    const desat = ga && !!ga.desativadoEm;
+    const editaG = edita && ga && !desat;
     return (
       <>
         <button className="link-btn" style={{ marginBottom: 10 }} onClick={() => setGrupoSel(null)}><ChevronLeft size={14} /> Voltar para o serviço</button>
@@ -3282,12 +3365,12 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
             <h2 className="serv-head-nome">{nomeG}</h2>
             <div className="muted-sm">{nomeTipo.charAt(0).toUpperCase() + nomeTipo.slice(1)}{sv ? ` · serviço de ${sv.data}` : ""}</div>
             <div className="serv-chips">
-              {ga ? <><span className="serv-chip praia-chip-ativo">Ativo desde {ga.ativadoEm}</span><span className="serv-chip">{ent}/{ga.itens.length} entregues</span><span className="serv-chip">{dev}/{ent} devolvidos</span></> : <span className="serv-chip">Inativo</span>}
+              {ga ? <><span className={"serv-chip " + (desat ? "" : "praia-chip-ativo")}>{desat ? `Desativado em ${ga.desativadoEm}` : `Ativo desde ${ga.ativadoEm}`}</span><span className="serv-chip">{ent}/{ga.itens.length} entregues</span><span className="serv-chip">{dev}/{ent} devolvidos</span></> : <span className="serv-chip">Inativo</span>}
             </div>
           </div>
           <div className="serv-head-acoes">
             {!visaoExterna && gm && <button className="btn-secondary sm internal-only" onClick={() => setGrupoModal({ initial: gm })}><Pencil size={13} /> Editar {nomeTipo}</button>}
-            {edita && ga && <button className="btn-secondary sm internal-only" onClick={() => setAltModal({ grupo: nomeG })}><AlertTriangle size={13} /> Registrar alteração</button>}
+            {editaG && <button className="btn-secondary sm internal-only" onClick={() => setAltModal({ grupo: nomeG })}><AlertTriangle size={13} /> Registrar alteração</button>}
           </div>
         </div>
 
@@ -3314,9 +3397,10 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
               <span className="praia-pend-titulo" style={{ color: "var(--ink)", margin: 0, flex: 1 }}>Checklist</span>
               <span className="praia-col">Entregue</span>
               <span className="praia-col">Devolvido</span>
+              <span className="praia-x" />
             </div>
             {(ga.tipo === "extra" || ga.tipo === "coordenacao") && (
-              <label className="praia-ident">{praiaRotuloIdent(ga)}<input value={ga.ident || ""} disabled={!edita} onChange={(e) => upAtivo(ga.id, (x) => ({ ...x, ident: e.target.value }))} placeholder={ga.tipo === "coordenacao" ? "Posto/grad. e nome" : /vtr/i.test(ga.nome) ? "Prefixo da VTR" : "Nº do AR"} /></label>
+              <label className="praia-ident">{praiaRotuloIdent(ga)}<input value={ga.ident || ""} disabled={!editaG} onChange={(e) => upAtivo(ga.id, (x) => ({ ...x, ident: e.target.value }))} placeholder={ga.tipo === "coordenacao" ? "Posto/grad. e nome" : /vtr/i.test(ga.nome) ? "Prefixo da VTR" : "Nº do AR"} /></label>
             )}
             {ga.itens.map((it) => {
               const multi = praiaNum(it.qtd) > 1;
@@ -3324,24 +3408,49 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
               return (
                 <div key={it.id} className={"praia-check-row" + (it.pago ? (it.recebido ? (falta ? " parcial" : " devolvido") : " entregue") : "")}>
                   <div className="praia-check-info">
-                    <div className="praia-item-nome">{it.nome}</div>
+                    <div className="praia-item-nome">{it.nome}{it.extra && <span className="praia-tag-extra">adicionado</span>}</div>
                     <div className="praia-check-campos">
                       <span className="muted-sm">Qtd</span>
-                      <input className={"praia-qtd" + (it.pago && it.qtd === "" ? " precisa" : "")} value={it.qtd} disabled={!edita} inputMode="numeric" onFocus={(e) => e.target.select()} onChange={(e) => upItem(ga.id, it.id, (x) => ({ ...x, qtd: e.target.value.replace(/\D/g, "").slice(0, 3) }))} />
-                      {praiaTemNumero(it) && <><span className="muted-sm">Rádio nº</span><input className="praia-num" value={it.numero} disabled={!edita} onChange={(e) => upItem(ga.id, it.id, (x) => ({ ...x, numero: e.target.value.slice(0, 12) }))} /></>}
-                      {multi && it.recebido && <span className="praia-rec-qtd">voltaram <input className="praia-qtd" value={it.qtdRecebida} disabled={!edita} inputMode="numeric" onFocus={(e) => e.target.select()} onChange={(e) => { const v = e.target.value.replace(/\D/g, "").slice(0, 3); upItem(ga.id, it.id, (x) => ({ ...x, qtdRecebida: v === "" ? "" : String(Math.min(praiaNum(v), praiaNum(x.qtd))) })); }} /> de {it.qtd}</span>}
+                      <input className={"praia-qtd" + (it.pago && it.qtd === "" ? " precisa" : "")} value={it.qtd} disabled={!editaG} inputMode="numeric" onFocus={(e) => e.target.select()} onChange={(e) => upItem(ga.id, it.id, (x) => ({ ...x, qtd: e.target.value.replace(/\D/g, "").slice(0, 3) }))} />
+                      {praiaTemNumero(it) && <><span className="muted-sm">Rádio nº</span><input className="praia-num" value={it.numero} disabled={!editaG} onChange={(e) => upItem(ga.id, it.id, (x) => ({ ...x, numero: e.target.value.slice(0, 12) }))} /></>}
+                      {multi && it.recebido && <span className="praia-rec-qtd">voltaram <input className="praia-qtd" value={it.qtdRecebida} disabled={!editaG} inputMode="numeric" onFocus={(e) => e.target.select()} onChange={(e) => { const v = e.target.value.replace(/\D/g, "").slice(0, 3); upItem(ga.id, it.id, (x) => ({ ...x, qtdRecebida: v === "" ? "" : String(Math.min(praiaNum(v), praiaNum(x.qtd))) })); }} /> de {it.qtd}</span>}
                     </div>
                   </div>
-                  <label className="praia-col"><span className="checklist-check"><input type="checkbox" checked={it.pago} disabled={!edita} onChange={() => upItem(ga.id, it.id, (x) => ({ ...x, pago: !x.pago, recebido: x.pago ? false : x.recebido, qtdRecebida: x.pago ? "" : x.qtdRecebida }))} /><span className="salv-check-box"><CheckCircle2 size={14} /></span></span></label>
-                  <label className="praia-col"><span className="checklist-check"><input type="checkbox" checked={it.recebido} disabled={!edita || !it.pago} onChange={() => upItem(ga.id, it.id, (x) => ({ ...x, recebido: !x.recebido, qtdRecebida: !x.recebido && multi ? x.qtd : "" }))} /><span className="salv-check-box praia-box-dev"><CheckCircle2 size={14} /></span></span></label>
+                  <label className="praia-col"><span className="checklist-check"><input type="checkbox" checked={it.pago} disabled={!editaG} onChange={() => upItem(ga.id, it.id, (x) => ({ ...x, pago: !x.pago, recebido: x.pago ? false : x.recebido, qtdRecebida: x.pago ? "" : x.qtdRecebida }))} /><span className="salv-check-box"><CheckCircle2 size={14} /></span></span></label>
+                  <label className="praia-col"><span className="checklist-check"><input type="checkbox" checked={it.recebido} disabled={!editaG || !it.pago} onChange={() => upItem(ga.id, it.id, (x) => ({ ...x, recebido: !x.recebido, qtdRecebida: !x.recebido && multi ? x.qtd : "" }))} /><span className="salv-check-box praia-box-dev"><CheckCircle2 size={14} /></span></span></label>
+                  {editaG && it.extra ? <button type="button" className="icon-btn icon-danger praia-x" title="Remover material adicionado" onClick={() => upAtivo(ga.id, (x) => ({ ...x, itens: x.itens.filter((y) => y.id !== it.id) }))}><X size={13} /></button> : <span className="praia-x" />}
                 </div>
               );
             })}
-            {edita && (
+            {editaG && (
+              <div className="praia-add-mat internal-only">
+                <div className="praia-add-mat-titulo"><Plus size={13} /> Adicionar material</div>
+                <div className="praia-add-mat-linha">
+                  <input className="praia-add-nome" value={novoMat.nome} onChange={(e) => setNovoMat((m) => ({ ...m, nome: e.target.value }))} placeholder="Nome do material" onKeyDown={(e) => { if (e.key === "Enter" && novoMat.nome.trim()) addMaterial(ga, gm); }} />
+                  <span className="muted-sm">Qtd</span>
+                  <input className="praia-qtd" value={novoMat.qtd} inputMode="numeric" onFocus={(e) => e.target.select()} onChange={(e) => setNovoMat((m) => ({ ...m, qtd: e.target.value.replace(/\D/g, "").slice(0, 3) }))} />
+                  <label className="praia-add-chk"><input type="checkbox" checked={novoMat.pago} onChange={(e) => setNovoMat((m) => ({ ...m, pago: e.target.checked, recebido: e.target.checked ? m.recebido : false }))} /> Entregue</label>
+                  <label className="praia-add-chk"><input type="checkbox" checked={novoMat.recebido} onChange={(e) => setNovoMat((m) => ({ ...m, recebido: e.target.checked, pago: e.target.checked ? true : m.pago }))} /> Devolvido</label>
+                  <button type="button" className="btn-primary sm" disabled={!novoMat.nome.trim()} onClick={() => addMaterial(ga, gm)}>Adicionar</button>
+                </div>
+                {gm && <label className="praia-add-chk muted-sm"><input type="checkbox" checked={novoMat.cadastro} onChange={(e) => setNovoMat((m) => ({ ...m, cadastro: e.target.checked }))} /> Incluir também no checklist padrão deste {nomeTipo} (para os próximos serviços)</label>}
+              </div>
+            )}
+            <div className="praia-obs-posto">
+              <div className="praia-add-mat-titulo">Observações deste {nomeTipo}</div>
+              <textarea className="praia-obs" rows={3} disabled={!editaG} value={ga.obs || ""} onChange={(e) => upAtivo(ga.id, (x) => ({ ...x, obs: e.target.value }))} placeholder={`Anotações específicas do ${nomeTipo} neste serviço…`} />
+            </div>
+            {editaG && (
               <div className="praia-check-acoes internal-only">
                 <button className="btn-secondary sm" onClick={() => persistir({ ...sv, grupos: sv.grupos.map((g) => (g.id === ga.id ? { ...g, itens: g.itens.map((i) => ({ ...i, pago: true })) } : g)) })}>Marcar tudo entregue</button>
                 <button className="btn-secondary sm" disabled={!ent} onClick={() => persistir({ ...sv, grupos: sv.grupos.map((g) => (g.id === ga.id ? { ...g, itens: g.itens.map((i) => (i.pago ? { ...i, recebido: true, qtdRecebida: praiaNum(i.qtd) > 1 ? i.qtd : "" } : i)) } : g)) })}>Marcar tudo devolvido</button>
                 <button className="btn-ghost" style={{ marginLeft: "auto" }} onClick={() => desativar(ga.id)}>Desativar {nomeTipo}</button>
+              </div>
+            )}
+            {edita && desat && (
+              <div className="praia-check-acoes internal-only">
+                <span className="muted-sm">Desativado em {ga.desativadoEm}.</span>
+                <button className="btn-secondary sm" style={{ marginLeft: "auto" }} onClick={() => reativar(ga.id)}>Reativar {nomeTipo}</button>
               </div>
             )}
           </div>
@@ -3354,7 +3463,7 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
   /* ---------- tela principal ---------- */
   const secao = (sec) => {
     const gs = modelo.filter((g) => g.tipo === sec.tipo);
-    const ativosAqui = sv ? sv.grupos.filter((g) => g.tipo === sec.tipo).length : 0;
+    const ativosAqui = sv ? sv.grupos.filter((g) => g.tipo === sec.tipo && !g.desativadoEm).length : 0;
     // Grupo ativo no serviço que saiu da lista (removido): mostra mesmo assim.
     const orfaos = sv ? sv.grupos.filter((g) => g.tipo === sec.tipo && !modelo.some((m) => m.id === g.id)).map((g) => ({ ...g, itens: g.itens.map((i) => ({ ...i, q: i.qtd })) })) : [];
     const todos = [...gs, ...orfaos];
@@ -3369,7 +3478,7 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
           {todos.map((g) => {
             const ga = sv ? sv.grupos.find((x) => x.id === g.id) : null;
             const nAlt = abertas.filter((a) => a.grupo === praiaNomeGrupo(ga || g) || a.grupo === g.nome).length;
-            return <PraiaCard key={g.id} g={g} ativo={ga} fallbackFoto={fotoEmb(g)} nAlt={nAlt} onClick={() => setGrupoSel(g.id)} edita={edita} onIdent={(v) => upAtivo(g.id, (x) => ({ ...x, ident: v }))} onRadio={(iid, v) => upItem(g.id, iid, (x) => ({ ...x, numero: v }))} />;
+            return <PraiaCard key={g.id} g={g} ativo={ga && !ga.desativadoEm ? ga : null} desativado={ga && ga.desativadoEm ? ga : null} fallbackFoto={fotoEmb(g)} nAlt={nAlt} onClick={() => setGrupoSel(g.id)} edita={edita} onIdent={(v) => upAtivo(g.id, (x) => ({ ...x, ident: v }))} onRadio={(iid, v) => upItem(g.id, iid, (x) => ({ ...x, numero: v }))} />;
           })}
           {!visaoExterna && (sec.tipo === "posto" || sec.tipo === "embarcacao") && (
             <button type="button" className="praia-card-add internal-only" onClick={() => setGrupoModal({ tipoNovo: sec.tipo })}><Plus size={26} /><span>Adicionar {sec.tipo === "posto" ? "posto" : "embarcação"}</span></button>
@@ -3402,8 +3511,8 @@ function PraiaPanel({ servicos, onSaveServicos, alteracoes, onSaveAlteracoes, mo
             <div className="praia-pend-titulo" style={{ color: "var(--ink)" }}><LifeBuoy size={15} /> Serviço do dia {sv.data}</div>
             <div className="muted-sm">Responsável: <b>{militarLabel}</b> · aberto em {sv.abertoEm}{(() => { const c = sv.grupos.find((g) => g.tipo === "coordenacao" && /coordenador/i.test(g.nome) && g.ident); return c ? <> · Coordenador: <b>{c.ident}</b></> : null; })()}</div>
             <div className="serv-chips">
-              <span className="serv-chip praia-chip-ativo">{sv.grupos.filter((g) => g.tipo === "posto").length} posto(s) ativo(s)</span>
-              <span className="serv-chip praia-chip-ativo">{sv.grupos.filter((g) => g.tipo === "embarcacao").length} embarcação(ões) ativa(s)</span>
+              <span className="serv-chip praia-chip-ativo">{sv.grupos.filter((g) => g.tipo === "posto" && !g.desativadoEm).length} posto(s) ativo(s)</span>
+              <span className="serv-chip praia-chip-ativo">{sv.grupos.filter((g) => g.tipo === "embarcacao" && !g.desativadoEm).length} embarcação(ões) ativa(s)</span>
               {(() => { const r = praiaResumo(sv); return r.pagos ? <span className="serv-chip">{r.recebidos}/{r.pagos} materiais devolvidos</span> : null; })()}
             </div>
           </div>
@@ -5900,6 +6009,27 @@ const CSS = `
 .praia-servico-bar.fechado{border-left-color:#9AA6BF;background:var(--panel);}
 .praia-servico-bar.anterior{border-left-color:#5B6585;background:#F4F6FB;}
 .praia-chip-ativo{background:#E3ECFF;color:#1D4ED8;}
+.praia-tag-extra{margin-left:8px;font-size:10px;font-weight:800;color:#1D4ED8;background:#E3ECFF;padding:2px 7px;border-radius:10px;vertical-align:middle;}
+.praia-x{width:26px;flex-shrink:0;display:flex;justify-content:center;}
+.praia-add-mat{margin-top:12px;padding:12px;border:1px dashed #9DB4F0;border-radius:10px;background:#F6F9FF;display:flex;flex-direction:column;gap:8px;}
+.praia-add-mat-titulo{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;color:#1D4ED8;}
+.praia-obs-posto .praia-add-mat-titulo{color:var(--ink);margin:14px 0 6px;}
+.praia-add-mat-linha{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.praia-add-nome{flex:1;min-width:180px;font-size:13px;padding:6px 9px;border:1px solid var(--border);border-radius:6px;font-family:inherit;}
+.praia-add-chk{display:flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;cursor:pointer;}
+.praia-encerrar-modal{max-width:560px;}
+.praia-enc-ok{display:flex;align-items:center;gap:8px;color:#0E7A47;background:#E8FAF0;border-radius:10px;padding:12px;font-weight:700;font-size:13.5px;}
+.praia-enc-bloco{border:1px solid var(--border);border-left:4px solid #9AA6BF;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;font-size:13px;}
+.praia-enc-bloco ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px;}
+.praia-enc-bloco.falta{border-left-color:#E01E3C;background:#FFF5F6;}
+.praia-enc-bloco.aviso{border-left-color:#F0BE3C;background:#FFFBEB;}
+.praia-enc-bloco.ativo{border-left-color:#2563EB;background:#F4F7FF;}
+.praia-enc-titulo{display:flex;align-items:center;gap:6px;font-weight:800;font-size:13.5px;}
+.praia-enc-bloco.falta .praia-enc-titulo{color:#B4142E;}
+.praia-enc-grupo .link-btn{padding:0;font-size:13px;}
+.praia-enc-chips{display:flex;flex-wrap:wrap;gap:6px;}
+.praia-btn-forcar{background:linear-gradient(100deg,#D9480F,#F76707) !important;box-shadow:0 8px 18px -8px rgba(217,72,15,.7) !important;letter-spacing:.03em;}
+
 .praia-card-campos{display:flex;flex-direction:column;gap:6px;margin-top:8px;cursor:default;}
 .praia-card-campos label{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:700;color:var(--muted);}
 .praia-card-campos input{flex:1;min-width:0;font-size:12.5px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:inherit;color:var(--ink);}
